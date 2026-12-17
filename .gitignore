@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+
+# Datasets & heavy model checkpoints (keep git fast)
+datasets/
+checkpoints/
+runs/
+*.pt
+*.pth
+*.safetensors
+*.gguf
+*.mlpackage/
+*.mlmodelc/
+*.onnx
+
+# Swift / macOS
+macos/.build/
+macos/.swiftpm/
+*.xcodeproj/xcuserdata/
+.DS_Store
