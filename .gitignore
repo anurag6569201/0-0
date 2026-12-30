@@ -1,0 +1,8 @@
+.DS_Store
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# Mixamo character and animation files may not be shared as raw files. Keep them local.
+Pet/Assets.scnassets/
