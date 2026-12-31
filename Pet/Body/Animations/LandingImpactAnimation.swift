@@ -10,7 +10,10 @@ final class LandingImpactAnimation {
     private var frameDelays: [TimeInterval] = []
     private var isLoaded = false
     private weak var activeNode: SCNNode?
+    /// Only used on `audioQueue`. Starting audio can block for half a second while the hardware wakes
+    /// up, so it must never happen on the render loop.
     private var audioPlayer: AVAudioPlayer?
+    private let audioQueue = DispatchQueue(label: "pet.audio", qos: .userInteractive)
 
     private init() {
         loadFrames()
@@ -141,6 +144,10 @@ final class LandingImpactAnimation {
 
     /// Starts playing the descent whoosh leading up to the impact transient.
     func startFallingAudio(fallDuration: TimeInterval) {
+        audioQueue.async { self.startFallingAudioNow(fallDuration: fallDuration) }
+    }
+
+    private func startFallingAudioNow(fallDuration: TimeInterval) {
         if audioPlayer == nil {
             loadAudio()
         }
@@ -153,6 +160,8 @@ final class LandingImpactAnimation {
         let strikeOffset = PetConfig.landingImpactAudioStrikeOffset
         let trackAdvance = fallDuration * speed
         let startOffset = max(0.0, strikeOffset - trackAdvance)
+        player.volume = 1
+        player.numberOfLoops = 0
         player.currentTime = startOffset
         player.prepareToPlay()
         player.rate = Float(speed)
@@ -164,6 +173,11 @@ final class LandingImpactAnimation {
     /// (re-synchronizing if significant drift occurs). If not already playing, immediately jumps
     /// to the impact strike transient so there is zero delay at character contact.
     func playImpactSound() {
+        guard KickSounds.isOn else { return }
+        audioQueue.async { self.playImpactSoundNow() }
+    }
+
+    private func playImpactSoundNow() {
         if audioPlayer == nil {
             loadAudio()
         }
@@ -175,6 +189,13 @@ final class LandingImpactAnimation {
         player.rate = speed
 
         let strikeOffset = PetConfig.landingImpactAudioStrikeOffset
+        if player.volume == 0 {
+            // Already running silently: jump to the strike and turn it up.
+            player.currentTime = strikeOffset
+            player.numberOfLoops = 0
+            player.volume = 1
+            return
+        }
         if player.isPlaying {
             let diff = player.currentTime - strikeOffset
             // If audio drifted by more than 60ms behind or 100ms ahead in track time, snap to the strike offset
@@ -243,8 +264,12 @@ final class LandingImpactAnimation {
     func stop() {
         activeNode?.removeFromParentNode()
         activeNode = nil
-        audioPlayer?.stop()
-        audioPlayer?.currentTime = 0
+        audioQueue.async {
+            self.audioPlayer?.stop()
+            self.audioPlayer?.currentTime = 0
+            self.audioPlayer?.volume = 1
+            self.audioPlayer?.numberOfLoops = 0
+        }
     }
 
     /// Removes light checkerboard background if present (e.g. from editor exports without transparency).

@@ -53,7 +53,13 @@ struct CharacterView: NSViewRepresentable {
                 : (currentSize ?? parent.size)
             let size = (raw.width > 0 && raw.height > 0) ? raw : lastValidSize
             if size.width > 0 && size.height > 0 { lastValidSize = size }
+            #if DEBUG
+            let began = CACurrentMediaTime()
             PetController.shared.update(atTime: time, screenSize: size)
+            FrameLog.shared.add(at: began, work: CACurrentMediaTime() - began)
+            #else
+            PetController.shared.update(atTime: time, screenSize: size)
+            #endif
 
             // Only reconfigure SCNView's display link on the main thread when the target FPS actually changes,
             // preventing per-frame main/render-thread contention and frame-pacing stutter.

@@ -19,6 +19,43 @@ class PetController {
     private var cachedClimbHands: [SCNNode] = []
     private var pullUpAnchorHandIndex: Int? = nil
     private var smoothedVisualOffset = SCNVector3Zero
+    private var offsetLeft = SCNVector3Zero
+    private var isTrackingBody = false
+    private var groundHeight: Spring?
+    private var holdTime: CGFloat = 0
+
+    // What the body does on top of the animation
+    private var lighting: PetLighting?
+    private var footPlanter: FootPlanter?
+    private var gaze: Gaze?
+    /// Something for the pet to look at, in world coordinates.
+    private var gazeTarget: CGPoint?
+    /// How far the knees give after a landing, in centimetres.
+    private var bodySink = Spring()
+    /// Leaning into a sprint and back when braking, in radians.
+    private var bodyLean = Spring()
+    private var wantedLean: CGFloat = 0
+    /// Length of the steps compared with the clip that is playing.
+    private var stepLength: CGFloat = 1
+    /// How the pet is moving along, while it is.
+    private var gait: Gait?
+    /// Which way it is going, 1 for right, and how fast it wants to go in centimetres per second.
+    private var heading: CGFloat = 1
+    private var cruiseSpeed: CGFloat = 0
+    /// True from setting off until it has arrived.
+    private var isUnderWay = false
+    /// Height of the hips above the pet's position while it is in the air, in centimetres.
+    private var airborneHips: CGFloat?
+    private var hipsHeight: CGFloat = 90
+    /// The knees go on giving way during a jump, so that part must not be counted twice.
+    private var hipsWithoutSink: CGFloat { hipsHeight + min(max(bodySink.value, 0), 34) }
+    private var turnSpeed: CGFloat = 0
+    private var lastTurnTime: TimeInterval = 0
+    private var frameDelta: CGFloat = 1.0 / 60
+    private var lastFeetX: CGFloat?
+    private var lastSupportOrigin: CGPoint?
+    /// Other parts that can touch the floor in a roll, with how far they stick out around the joint.
+    private var bodyParts: [(bone: SCNNode, radius: CGFloat)] = []
 
     // Smooth locomotion kinematics & continuous yaw turning
     private var currentHorizontalSpeed: CGFloat = 0
@@ -126,6 +163,99 @@ class PetController {
     private var preloadedDanceTemplates: [String: [AnimationHelper.AnimationTemplate]] = [:]
     private let dancePreloadLock = NSLock()
     
+    /// Keeps the pet in place until a requested reaction ends, instead of chasing the cursor.
+    private var isHoldingForReaction = false
+    /// True after the user asked the pet to sit, so moving the cursor does not make it stand up.
+    private var isObeyingSit = false
+    /// True while walking somewhere the user asked for, so moving the cursor does not cancel it.
+    private var isObeyingMove = false
+
+    // Window Kick
+    private enum KickPhase { case none, squatting, stomping, falling, landing, turning, backingUp, runningUp, kicking, followingThrough, twirling, throwingHook, reelingIn, pulling, stumbling, watching }
+    private var pullPlan: PullPlan?
+    private var rope: Rope?
+    /// A rope the pet has let go of. It stays with the wreck.
+    private var droppedRope: (rope: Rope, window: FlyingWindow, hook: CGPoint, opacity: CGFloat)?
+    /// What the rope and the hands on it do in this frame. It is drawn once the pose is known.
+    private struct RopeWork {
+        var hook: CGPoint
+        /// Spins the hook around the right hand instead.
+        var spin: (angle: CGFloat, radius: CGFloat)?
+        /// From the front hand to the hook, and the loose end behind the other hand.
+        var length: CGFloat?
+        var tail: CGFloat
+        /// How much of the coil in the other hand is left, from 0 to 1.
+        var coil: CGFloat = 0
+        /// How firmly the hands are guided, and whether they hold still or work their way along.
+        var grip: CGFloat = 0
+        var holdsStill: CGFloat = 0
+    }
+    private var ropeWork: RopeWork?
+    private var ropeHook = CGPoint.zero
+    private var ropeHands: (front: CGPoint, back: CGPoint)?
+    private var hookFlight: Throw?
+    private var ropeLength: CGFloat = 0
+    private var throwStartX: CGFloat = 0
+    private var heavesDone = 0
+    /// How far apart the feet are for a firm stand, and how low the pet stands, in centimetres.
+    private var wantedSpread: CGFloat = 0
+    private var wantedCrouch: CGFloat = 0
+    private var arms: (right: Limb, left: Limb)?
+    private var kickPhase: KickPhase = .none
+    private var kickPlan: KickPlan?
+    private var kickTime: CGFloat = 0
+    private var kickVelocity: CGVector = .zero
+    /// Picks between the kicks that fit.
+    var kickVariation = Int.random(in: 0..<3)
+    /// A fall, worked out in full when it starts so that the landing move can begin in time.
+    private struct Fall {
+        let start: CGPoint
+        let velocity: CGVector
+        let ground: CGFloat
+        let support: MacPetWindow?
+        let duration: CGFloat
+        let move: LandingMove
+        let direction: CGFloat
+        let hipsAtStart: CGFloat
+        /// True once the landing move has begun, still in the air.
+        var isMoving = false
+        var touchdownX: CGFloat = 0
+    }
+    private var fall: Fall?
+    private var kickStartHips: CGFloat = 90
+    private var hasSwung = false
+    private var stomp: Stomp?
+    private var stompSpot = CGPoint.zero
+    private var kickReach: (point: CGPoint, isRightFoot: Bool, share: CGFloat)?
+    private var kickRunDirection: CGFloat = 1
+    private var kickRunDistance: CGFloat = 0
+    private var phaseAfterTurn = KickPhase.runningUp
+    /// Seconds of the last frame that were left when the run reached its end.
+    private var arrivedEarlyBy: CGFloat = 0
+    /// Where the pet ends up standing after a kick, when that is not the floor.
+    private var kickSupport: MacPetWindow?
+    /// Set on the main thread and picked up by the render loop.
+    private var requestedKick: KickableWindow?
+    private let kickLock = NSLock()
+    /// The window being kicked or pulled, until it comes loose.
+    private var targetWindow: FlyingWindow?
+    /// Windows that are falling, lying broken on the floor, or on their way to the Dock.
+    private var wreckage: [FlyingWindow] = []
+    private let reelInClipID = "rope_reel"
+    private let hookReadyClipID = "hook_ready"
+    private let hookThrowClipID = "hook_throw"
+    private lazy var kickEffects = KickEffects(scene: scene)
+    #if DEBUG
+    /// Distance between the sole and the point it should hit, for the last kick.
+    var lastKickMiss: CGFloat?
+    private var kickMark: CGPoint?
+    #endif
+
+    var isKicking: Bool { kickPhase != .none }
+    /// True during the airborne part of a kick, when the feet must not be pulled to the floor.
+    private var isOffTheGround = false
+    var isWindowFlying: Bool { targetWindow != nil || !wreckage.isEmpty }
+
     private var startSequenceHasRun = false
     private var lastUpdateTime: TimeInterval = 0
     private var isWalking = false
@@ -278,6 +408,7 @@ class PetController {
             && !isEndingAttentionReading
             && !isAgentWorking
             && !isPetDropInProgress
+            && !isKicking
             && !isDancing
             && !isWalking
             && !isRunning
@@ -468,6 +599,23 @@ class PetController {
         }
     }
 
+    #if DEBUG
+    /// Stands in for the cursor while filming without a screen.
+    var stageCursor: CGPoint?
+    var kickPhaseName: String { "\(kickPhase)" }
+    var footStates: String { footPlanter?.states ?? "" }
+    func perch(on window: MacPetWindow, x: CGFloat) {
+        characterNode.position = SCNVector3(x, windowTopSceneY(window), 0)
+        isOnWindowTop = true
+        currentSupportWindow = window
+        lastSupportWindowFrame = window.frame
+    }
+    func stayAwake() { lastActivityTime = lastUpdateTime }
+    /// The clip that is playing, with a star while the pet is not allowed to walk.
+    var activity: String { (animationMixer.primaryClipID ?? "-") + (isHoldingForReaction ? "*" : "") }
+    var flyingBodies: [(center: CGPoint, angle: CGFloat)] { (wreckage + [targetWindow].compactMap { $0 }).map(\.pose) }
+    #endif
+
     /// Updates the lock-guarded mouse location snapshot from MainActor (called by AppDelegate's global mouse monitor).
     func updateCachedMouseLocation(_ point: CGPoint) {
         mouseCacheLock.lock()
@@ -479,6 +627,9 @@ class PetController {
     /// Uses `NSEvent.mouseLocation` on main thread, and thread-safe CoreGraphics `CGEvent` converted via
     /// `primaryScreenHeight` (falling back to cached main-thread snapshot) when called from SceneKit's render thread.
     func safeMouseLocation() -> CGPoint {
+        #if DEBUG
+        if let stageCursor { return stageCursor }
+        #endif
         if Thread.isMainThread {
             let live = NSEvent.mouseLocation
             mouseCacheLock.lock()
@@ -538,6 +689,7 @@ class PetController {
     /// the visible rope without vertical pop, and neutralizes stray horizontal Hips root-motion offsets.
     func applySurfaceContactAndRootStabilization() {
         guard !characterNode.isHidden else { return }
+        var feetAreDown = false, followsAnimation = false
 
         let rootPres = characterNode.presentation
         let visPres = characterVisualNode.presentation
@@ -650,14 +802,17 @@ class PetController {
             alphaXZ = 0.45
             alphaY = 0.35
         } else {
+            followsAnimation = true
             let profile = animationMixer.postureProfile
             let isGroundedState = !isFalling
                 && !isClimbing
                 && !isClimbingRope
                 && !isPetDropInProgress
+                && !isOffTheGround
                 && !isWallSitting
                 && !isPlayingWallSitTransition
                 && !isSitting
+            feetAreDown = isGroundedState && !isDancing && !isPlayingSitDown && !isStandingUp && !isJumping
 
             var targetX: CGFloat = 0
             var targetY: CGFloat = 0
@@ -672,7 +827,6 @@ class PetController {
                 }
             }
 
-            var isPenetrating = false
             if isGroundedState && !soleSamples.isEmpty && (profile.fullGroundWeight > 0.001 || profile.antiPenetrationWeight > 0.001) {
                 var lowestSoleY: CGFloat = .greatestFiniteMagnitude
                 for sample in soleSamples {
@@ -681,11 +835,14 @@ class PetController {
                         lowestSoleY = min(lowestSoleY, CGFloat(pt.y))
                     }
                 }
+                for part in bodyParts {
+                    let height = CGFloat(part.bone.presentation.convertPosition(SCNVector3Zero, to: visPres).y) - part.radius
+                    if height.isFinite { lowestSoleY = min(lowestSoleY, height) }
+                }
                 if lowestSoleY.isFinite {
                     if lowestSoleY < 0 {
                         let w = min(1.0, profile.fullGroundWeight + profile.antiPenetrationWeight)
                         targetY = -lowestSoleY * w
-                        isPenetrating = true
                     } else if profile.fullGroundWeight > 0.001 {
                         let clampedFloat = min(lowestSoleY, 6.0)
                         targetY = -clampedFloat * profile.fullGroundWeight
@@ -694,7 +851,37 @@ class PetController {
             }
 
             targetOffset = SCNVector3(targetX, targetY, targetZ)
-            alphaY = isPenetrating ? 1.0 : 0.45
+            if let airborneHips, let hips = cachedHipsNode {
+                // In the air the hips follow the fall, whatever the legs do.
+                targetOffset.y = airborneHips - CGFloat(hips.presentation.convertPosition(SCNVector3Zero, to: visPres).y)
+            }
+            // The hips have to be exactly where they belong, or the feet slide. When something sudden changes
+            // where that is, the difference fades out.
+            let now = characterVisualNode.position, isInAir = airborneHips != nil
+            if !isTrackingBody {
+                isTrackingBody = true
+                offsetLeft = SCNVector3(now.x - targetOffset.x, now.y - targetOffset.y, now.z - targetOffset.z)
+            }
+            if feetAreDown, !isInAir {
+                // The knees take up small changes in height, so the whole body does not have to.
+                if groundHeight == nil { groundHeight = Spring(value: targetOffset.y) }
+                groundHeight?.settle(on: targetOffset.y, stiffness: 22, deltaTime: frameDelta)
+                targetOffset.y = groundHeight?.value ?? targetOffset.y
+            } else {
+                groundHeight = nil
+            }
+            let fade = exp(-frameDelta / 0.07)
+            offsetLeft = SCNVector3(offsetLeft.x * fade, isInAir ? 0 : offsetLeft.y * fade, offsetLeft.z * fade)
+            smoothedVisualOffset = SCNVector3(targetOffset.x + offsetLeft.x, targetOffset.y + offsetLeft.y, targetOffset.z + offsetLeft.z)
+            targetOffset = smoothedVisualOffset
+        }
+        if !followsAnimation {
+            // Take hold of a wall or a rope gradually.
+            if isTrackingBody { holdTime = 0 }
+            isTrackingBody = false
+            groundHeight = nil
+            holdTime += frameDelta
+            alphaXZ *= min(0.12 + holdTime * 3, 1)
         }
 
         smoothedVisualOffset.x += (targetOffset.x - smoothedVisualOffset.x) * alphaXZ
@@ -705,10 +892,60 @@ class PetController {
         if abs(smoothedVisualOffset.y) < 0.001 { smoothedVisualOffset.y = 0 }
         if abs(smoothedVisualOffset.z) < 0.001 { smoothedVisualOffset.z = 0 }
 
-        SCNTransaction.begin()
-        SCNTransaction.disableActions = true
-        characterVisualNode.position = smoothedVisualOffset
-        SCNTransaction.commit()
+        bodySink.settle(on: wantedCrouch, stiffness: 10, deltaTime: frameDelta)
+        bodyLean.settle(on: feetAreDown ? wantedLean : 0, stiffness: 11, deltaTime: frameDelta)
+        // No `SCNTransaction` here: with one, the body would be moved a frame too late.
+        characterVisualNode.position = SCNVector3(
+            smoothedVisualOffset.x, smoothedVisualOffset.y - min(max(bodySink.value, 0), 34), smoothedVisualOffset.z
+        )
+        characterVisualNode.eulerAngles.x = bodyLean.value
+        settleBody(feetAreDown: feetAreDown, scaleFactor: scaleFactor)
+    }
+
+    /// The cursor, unless it is far away or behind the pet's back.
+    private var cursorToWatch: CGPoint? {
+        let mouse = safeMouseLocation(), screen = activeScreenFrame
+        let x = CGFloat(activeDesktopIndex) * currentScreenSize.width + mouse.x - screen.minX, y = mouse.y - screen.minY
+        let dx = x - characterNode.position.x, side = shortestAngleDelta(from: characterNode.eulerAngles.y, to: atan2(dx, 60))
+        return screen.contains(mouse) && abs(dx) < 420 && abs(side) < 1.9 ? CGPoint(x: x, y: y) : nil
+    }
+
+    /// Plants the feet, turns the head and moves the light along, once the pose for this frame is known.
+    private func settleBody(feetAreDown: Bool, scaleFactor: CGFloat) {
+        let position = characterNode.position
+        // Feet stay on a window that is dragged around, and start afresh when the pet is put elsewhere.
+        let support = isOnWindowTop ? lastSupportWindowFrame.map { CGPoint(x: $0.x, y: $0.y) } : nil
+        if let support, let last = lastSupportOrigin, support != last {
+            footPlanter?.shift(by: CGVector(dx: support.x - last.x, dy: 0))
+            lastFeetX = lastFeetX.map { $0 + support.x - last.x }
+        }
+        lastSupportOrigin = support
+        let moved = position.x - (lastFeetX ?? position.x)
+        if abs(moved) > 90 { footPlanter?.reset() }
+        lastFeetX = position.x
+
+        footPlanter?.apply(FootPlanter.Situation(
+            surface: position.y, yaw: characterNode.eulerAngles.y,
+            velocity: abs(moved) > 90 ? 0 : moved / max(frameDelta, 0.001), spread: wantedSpread * scaleFactor,
+            stride: stepLength,
+            isLiftingFeet: [.runningUp, .backingUp, .kicking, .followingThrough].contains(kickPhase) || isWalking || isRunning || isSlowRunning,
+            keepsFeetApart: ![.kicking, .followingThrough, .twirling, .throwingHook, .landing].contains(kickPhase),
+            mark: kickReach, scale: scaleFactor, isGrounded: feetAreDown
+        ), deltaTime: frameDelta)
+        handleRope(scaleFactor: scaleFactor)
+        gaze?.apply(target: isKicking ? gazeTarget : isIdleBreathing && feetAreDown ? cursorToWatch : nil, facing: characterNode.eulerAngles.y, deltaTime: frameDelta)
+        if let hips = cachedHipsNode?.presentation.worldPosition, hips.y.isFinite {
+            hipsHeight = (hips.y - position.y) / scaleFactor
+        }
+        #if DEBUG
+        if let mark = kickMark {
+            // Only now is the pose for the frame of the hit known.
+            lastKickMiss = soleOffset(from: mark).map { hypot($0.dx, $0.dy) }
+            print("KICK sole off by \(soleOffset(from: mark).map { "\(Int($0.dx.rounded())) across and \(Int($0.dy.rounded())) up" } ?? "?")")
+            kickMark = nil
+        }
+        #endif
+        lighting?.follow(CGPoint(x: position.x, y: position.y))
     }
 
     func refreshVisibleSpaces() {
@@ -1242,16 +1479,30 @@ class PetController {
 
     /// Smoothly rotates character towards an arbitrary target yaw angle using shortest-arc exponential ease.
     private func smoothTurnTowardsAngle(_ targetAngle: CGFloat, deltaTime: TimeInterval, angularSpeed: CGFloat = 12.0) {
-        let diff = shortestAngleDelta(from: characterNode.eulerAngles.y, to: targetAngle)
-        if abs(diff) <= 0.004 {
+        var diff = shortestAngleDelta(from: characterNode.eulerAngles.y, to: targetAngle)
+        if abs(diff) > 2.9 {
+            // Half a turn can go either way. Turn towards the camera, not away from it.
+            diff = shortestAngleDelta(from: 0, to: targetAngle) - shortestAngleDelta(from: 0, to: characterNode.eulerAngles.y)
+        }
+        // A body has weight: it takes a moment to start turning, and another to stop.
+        let dt = CGFloat(deltaTime)
+        if lastUpdateTime - lastTurnTime > 0.1 { turnSpeed = 0 }
+        lastTurnTime = lastUpdateTime
+        var topSpeed: CGFloat = 7.5
+        let push: CGFloat = 60
+        if !isKicking, currentHorizontalSpeed < 60 * characterNode.scale.x, let footPlanter {
+            // On the spot, the body waits for the feet. Otherwise it would turn until the legs are crossed.
+            let ahead = footPlanter.gap(facing: characterNode.eulerAngles.y + (diff > 0 ? 0.3 : -0.3)) / characterNode.scale.x
+            topSpeed *= min(max((ahead + 1) / 9, 0.1), 1)
+        }
+        let wanted = min(max(diff * angularSpeed * 0.8, -topSpeed), topSpeed)
+        turnSpeed += min(max(wanted - turnSpeed, -push * dt), push * dt)
+        if abs(diff) <= 0.004 || abs(turnSpeed * dt) >= abs(diff) && turnSpeed * diff > 0 {
             characterNode.eulerAngles.y = targetAngle
+            turnSpeed = 0
             return
         }
-        // Exponential smoothing capped by max angular velocity feels both snappy and organic.
-        let expFactor = CGFloat(1.0 - exp(-Double(angularSpeed) * deltaTime))
-        let maxStep = CGFloat(deltaTime) * max(angularSpeed * 1.4, 14.0)
-        let step = min(abs(diff), max(abs(diff) * expFactor, min(abs(diff), maxStep * 0.35)))
-        characterNode.eulerAngles.y += (diff > 0 ? step : -step)
+        characterNode.eulerAngles.y += turnSpeed * dt
     }
 
     /// Smoothly rotates character towards movement direction without 1-frame snapping
@@ -1260,6 +1511,39 @@ class PetController {
         desiredYawAngle = nil
         let targetAngle: CGFloat = dx > 0 ? .pi / 2 : -.pi / 2
         smoothTurnTowardsAngle(targetAngle, deltaTime: deltaTime, angularSpeed: 14.0)
+    }
+
+    /// Walks, jogs or runs in the way that suits `speed`, in centimetres per second. Moving the pet along is up to
+    /// the caller. `stride` is where to begin when setting off, and `hurry` makes the steps a little quicker.
+    private func showGait(at speed: CGFloat, pace: Pace, startingAt stride: CGFloat = Footwork.rightFootFirst, hurry: CGFloat = 1) {
+        let wasStepping = isStepping
+        let next = pace.gait(at: speed, now: wasStepping ? gait : nil)
+        if !wasStepping || next != gait {
+            var start = (next.leftFootForward + stride).truncatingRemainder(dividingBy: 1)
+            if start < 0 { start += 1 }
+            // Getting up from low down takes longer than setting off from standing. A change on the way keeps in step.
+            animationMixer.transition(
+                to: next.clipID, blendDuration: wasStepping ? 0.28 : hipsHeight < 80 ? 0.4 : 0.2, rate: Double(next.tempo(at: speed)),
+                startTime: wasStepping ? nil : Double(start * next.cycle), preservePhaseIfActive: true
+            )
+            gait = next
+        }
+        animationMixer.setRate(Double(next.tempo(at: speed) * hurry), for: next.clipID)
+        stepLength = next.stepLength(at: speed)
+    }
+
+    private var isStepping: Bool { gait != nil && animationMixer.primaryClipID == gait?.clipID }
+
+    /// Where the pet is in its stride, see `Footwork`.
+    private var strideNow: CGFloat? {
+        guard isStepping, let gait, let time = animationMixer.currentTime(of: gait.clipID) else { return nil }
+        return CGFloat(time) / gait.cycle - gait.leftFootForward
+    }
+
+    /// Leans into a start, and back a little when slowing down. Speeds in centimetres per second.
+    private func lean(from before: CGFloat, to speed: CGFloat) -> CGFloat {
+        let push = (speed - before) / max(frameDelta, 0.004) / 981
+        return min(max(push * (push > 0 ? 0.3 : 0.18), -0.12), 0.15)
     }
 
     /// Advances horizontal virtual-world travel along the display's continuous multi-desktop lane
@@ -1821,6 +2105,10 @@ class PetController {
         // Clamp deltaTime so macOS hitches, Space transitions, or sleep wake never teleport the pet.
         let deltaTime = min(rawDelta, 1.0 / 20.0)
         lastUpdateTime = time
+        frameDelta = CGFloat(deltaTime)
+
+        kickEffects.update(deltaTime: CGFloat(deltaTime))
+        wreckage.removeAll { $0.update(deltaTime: CGFloat(deltaTime)) }
 
         // Pet hidden: pause mixer work and drop FPS to save power until summoned.
         if characterNode.isHidden {
@@ -1843,7 +2131,7 @@ class PetController {
             || isWalking || isRunning || isSlowRunning || isJumping
             || isClimbing || isClimbingRope || isFalling
             || isPerformingMouseBehavior || isPerformingLongIdle || isLookingAround
-            || activeIdleStory != nil || isDancing || isPetDropInProgress
+            || activeIdleStory != nil || isDancing || isPetDropInProgress || isKicking || isWindowFlying
             || isPlayingSitDown || isStandingUp || isPlayingWallSitTransition
             || isVoiceChatActive || isReadingAttention || isEndingAttentionReading
             || animationMixer.hasActiveTransition || isTurning
@@ -1876,6 +2164,11 @@ class PetController {
                 }
             }
             animationMixer.step(deltaTime: deltaTime)
+        }
+
+        // A kick replaces every other kind of movement until the pet is back on its feet.
+        if updateKick(deltaTime: CGFloat(deltaTime), time: time, scaleFactor: scaleFactor) {
+            return
         }
 
         // Pin position during ground sit-to-stand so animation root motion never slides the character
@@ -1945,7 +2238,7 @@ class PetController {
                 lastUserMouseMoveTime = time
             }
             // Prevent MacPet's own synthetic mouse glides (or a protected step-aside) from cancelling `stepAsideFromCocoaRect`'s target!
-            if mouseDelta > 22.0, autonomousDestinationX != nil, !automationActive, !stepAsideProtected {
+            if mouseDelta > 22.0, autonomousDestinationX != nil, !automationActive, !stepAsideProtected, !isObeyingMove {
                 autonomousDestinationX = nil
                 autonomousTargetWindowID = nil
                 autonomousWallSitOnArrival = false
@@ -2084,6 +2377,11 @@ class PetController {
             hasIntermediateWaypoint = false
         } else if crossDisplayDepartureGeometry != nil {
             effectiveTargetX = targetX
+            activePathTargetY = localMouseY
+            hasIntermediateWaypoint = false
+        } else if isDancing || isHoldingForReaction || (isObeyingSit && (isSitting || isPlayingSitDown)) {
+            // Finish what the user asked for before following the cursor again.
+            effectiveTargetX = characterNode.position.x
             activePathTargetY = localMouseY
             hasIntermediateWaypoint = false
         } else if isWalkingToSit, let corner = scriptedSitCornerX {
@@ -2590,7 +2888,15 @@ class PetController {
             }
         }
         
-        if abs(dx) > threshold {
+        // A runner needs a few steps to stop, also when the cursor is suddenly right here.
+        let isSlowingDown = (isWalking || isSlowRunning || isRunning) && currentHorizontalSpeed > 55 * scaleFactor
+            && !isPerformingMouseBehavior && !isHoldingForReaction && !isDancing && !isUsingPhone && !isMouseInAttentionZone
+        // Small moves of the cursor are not worth walking for. The pet follows those with its eyes.
+        let isJustFollowing = autonomousDestinationX == nil && !isWalkingToSit && !isCompletingSpaceSprint && !hasIntermediateWaypoint
+            && crossDisplayDepartureGeometry == nil && crossDisplayEntryGeometry == nil && !isSafetyJumping
+        let isOnItsWay = isUnderWay && heading * dx > 0
+        if abs(dx) > (isJustFollowing && !isOnItsWay ? max(threshold, 50 * scaleFactor) : threshold) || isSlowingDown {
+            isUnderWay = true
             // If standing up from sitting or wall-sitting, always finish the full stand-up animation first.
             if isStandingUp { return }
 
@@ -2691,123 +2997,81 @@ class PetController {
                     jumpOverAnimation?.start(blendInDuration: 0.16)
                     isJumping = true
                 }
-            } else if isWalkingToSit || isAutonomousCasualWalk {
-                // Scripted walk to the corner OR autonomous NPC strolling: always walk calmly (never sprint!).
-                if isRunning { fastRunAnimation?.stop(); isRunning = false }
-                if isSlowRunning { slowRunAnimation?.stop(); isSlowRunning = false }
-                if isJumping { jumpOverAnimation?.stop(); isJumping = false; activeJumpBoundaryX = nil }
-                if !isWalking {
-                    walkingAnimation?.start(blendInDuration: 0.22)
-                    isWalking = true
-                }
-            } else if ((crossDisplayDepartureGeometry != nil || crossDisplayEntryGeometry != nil) || (isCompletingSpaceSprint && effectiveDistance > 460) || effectiveDistance > (isRunning ? 550 : 750)) && !isUsingPhone {
-                // FAST RUN (when crossing displays or covering long multi-Space distance)
-                if isWalking { walkingAnimation?.stop(); textingWhileWalkingAnimation?.stop(); isWalking = false }
-                if isSlowRunning { slowRunAnimation?.stop(); isSlowRunning = false }
-                if isJumping { jumpOverAnimation?.stop(); isJumping = false; activeJumpBoundaryX = nil }
-                
-                if !isRunning {
-                    fastRunAnimation?.start(blendInDuration: 0.22)
-                    isRunning = true
-                }
-            } else if ((isCompletingSpaceSprint && effectiveDistance > 160) || effectiveDistance > (isSlowRunning ? 240 : 380)) && !isUsingPhone {
-                // SLOW RUN (smooth athletic transition across adjacent Space seams & medium distances)
-                if isWalking { walkingAnimation?.stop(); textingWhileWalkingAnimation?.stop(); isWalking = false }
-                if isRunning { fastRunAnimation?.stop(); isRunning = false }
-                if isJumping { jumpOverAnimation?.stop(); isJumping = false; activeJumpBoundaryX = nil }
-                
-                if !isSlowRunning {
-                    slowRunAnimation?.start(blendInDuration: 0.22)
-                    isSlowRunning = true
-                }
+            } else if isJumping {
+                jumpOverAnimation?.stop()
+                isJumping = false
+                activeJumpBoundaryX = nil
+            }
+
+            // How much of a hurry there is depends on how far it is. Once under way the pet only ever picks up speed,
+            // and slowing down is left to the last stretch.
+            let isCalm = isWalkingToSit || isAutonomousCasualWalk
+            let isCrossingDisplays = crossDisplayDepartureGeometry != nil || crossDisplayEntryGeometry != nil
+            let wantedSpeed: CGFloat
+            if isCalm {
+                wantedSpeed = PetConfig.walkSpeed * 0.85
+            } else if isUsingPhone {
+                wantedSpeed = SurfaceContactGeometry.textingWalkSpeed
+            } else if isCompletingSpaceSprint && effectiveDistance > 160 {
+                wantedSpeed = PetConfig.runSpeed * spaceSprintSpeedBoost
+            } else if isCrossingDisplays || effectiveDistance > 560 {
+                wantedSpeed = PetConfig.runSpeed
             } else {
-                // WALK
-                if isRunning { fastRunAnimation?.stop(); isRunning = false }
-                if isSlowRunning { slowRunAnimation?.stop(); isSlowRunning = false }
-                if isJumping { jumpOverAnimation?.stop(); isJumping = false; activeJumpBoundaryX = nil }
-                
-                if !isWalking {
-                    if isUsingPhone {
-                        walkingAnimation?.stop()
+                wantedSpeed = effectiveDistance > 300 ? PetConfig.slowRunSpeed : PetConfig.walkSpeed
+            }
+            cruiseSpeed = isCalm || isUsingPhone ? wantedSpeed : max(cruiseSpeed, wantedSpeed)
+
+            // Nobody turns round at full speed: stop first, then turn, then go.
+            let speedBefore = currentHorizontalSpeed / scaleFactor, speedMult = CGFloat(PetSettings.shared.movementSpeedMultiplier)
+            if speedBefore < 45 || isJumping { heading = dx > 0 ? 1 : -1 }
+            let isGoingThere = heading * dx > 0 && abs(dx) > threshold
+            smoothTurnTowardsMovement(dx: heading, deltaTime: deltaTime)
+            if isJumping {
+                currentHorizontalSpeed = PetConfig.jumpSpeed * scaleFactor * speedMult
+            } else {
+                // No slowing down at places the cursor only passed through, or at the edge of the screen.
+                let isPassingThrough = crossDisplayDepartureGeometry != nil || isCompletingSpaceSprint || hasIntermediateWaypoint
+                let room = isPassingThrough ? CGFloat.greatestFiniteMagnitude : max(abs(dx) - threshold, 0) / scaleFactor
+                let facing = min(max((sin(characterNode.eulerAngles.y) * heading - 0.55) / 0.35, 0), 1)
+                let pace = isOnWindowTop ? Pace.careful : .relaxed
+                let speed = pace.speed(
+                    after: CGFloat(deltaTime), from: speedBefore, top: isGoingThere ? cruiseSpeed * speedMult * facing : 0,
+                    distance: room, endSpeed: 40
+                )
+                currentHorizontalSpeed = speed * scaleFactor
+                wantedLean = lean(from: speedBefore, to: speed)
+                if isUsingPhone {
+                    if !isWalking {
                         textingAnimation?.stop()
                         textingWhileWalkingAnimation?.start(blendInDuration: 0.22)
-                    } else {
-                        textingWhileWalkingAnimation?.stop()
-                        walkingAnimation?.start(blendInDuration: 0.22)
                     }
+                    textingWhileWalkingAnimation?.matchTravelSpeed(currentHorizontalSpeed)
+                    stepLength = 1
+                    gait = nil
                     isWalking = true
-                }
-            }
-            
-            // Face direction (Always face movement direction smoothly, even when chatting)
-            smoothTurnTowardsMovement(dx: dx, deltaTime: deltaTime)
-            
-            // Determine target cruise speed (with user preference multiplier)
-            let speedMult = CGFloat(PetSettings.shared.movementSpeedMultiplier)
-            let targetCruiseSpeed: CGFloat
-            if isWalkingToSit || isAutonomousCasualWalk {
-                // Calm, unhurried NPC strolling speed across the desktop or window ledge (85% cadence)
-                targetCruiseSpeed = PetConfig.walkSpeed * 0.85 * scaleFactor * speedMult
-            } else if isJumping {
-                targetCruiseSpeed = PetConfig.jumpSpeed * scaleFactor * speedMult
-            } else if isRunning {
-                let boost = isCompletingSpaceSprint ? spaceSprintSpeedBoost : 1.0
-                targetCruiseSpeed = PetConfig.runSpeed * boost * scaleFactor * speedMult
-            } else if isSlowRunning {
-                targetCruiseSpeed = PetConfig.slowRunSpeed * scaleFactor * speedMult
-            } else if isUsingPhone {
-                targetCruiseSpeed = SurfaceContactGeometry.textingWalkSpeed * scaleFactor * speedMult
-            } else {
-                targetCruiseSpeed = PetConfig.walkSpeed * scaleFactor * speedMult
-            }
-
-            // Smooth arrival deceleration ONLY near the final cursor deadzone (never slow down at
-            // intermediate mouse-path breadcrumbs so multi-window path following stays fluid).
-            let isUnbrakedSprint = crossDisplayDepartureGeometry != nil || isCompletingSpaceSprint || isSafetyJumping || hasIntermediateWaypoint
-            var desiredSpeed = targetCruiseSpeed
-            if !isUnbrakedSprint && !isRunning && !isSlowRunning {
-                let remaining = max(0, abs(dx) - threshold)
-                let decelDistance = 68.0 * scaleFactor
-                if remaining < decelDistance {
-                    let t = remaining / max(decelDistance, 1.0)
-                    let easedFactor = 0.42 + 0.58 * (t * t * (3.0 - 2.0 * t))
-                    desiredSpeed = targetCruiseSpeed * easedFactor
-                }
-            }
-
-            // Smooth critically-damped velocity ramping (snappy start, smooth gait acceleration/braking)
-            if isJumping {
-                currentHorizontalSpeed = desiredSpeed
-            } else {
-                let rampRate = desiredSpeed > currentHorizontalSpeed ? 14.0 : 11.0
-                let factor = CGFloat(1.0 - exp(-rampRate * deltaTime))
-                currentHorizontalSpeed += (desiredSpeed - currentHorizontalSpeed) * factor
-                if currentHorizontalSpeed < desiredSpeed * 0.25 && desiredSpeed > 0 {
-                    currentHorizontalSpeed = desiredSpeed * 0.25
-                }
-            }
-            let moveSpeed = max(0, currentHorizontalSpeed)
-
-            // Dynamically synchronize gait animation playback rate 1:1 to actual frame velocity
-            // via the phase-continuous mixer so foot contact matches floor displacement with zero skating or pops.
-            if isWalking {
-                if isUsingPhone {
-                    textingWhileWalkingAnimation?.matchTravelSpeed(moveSpeed)
+                    isSlowRunning = false
+                    isRunning = false
+                } else if speed < 8, facing < 0.5 {
+                    // Turning on the spot: stand, and move the feet round one at a time.
+                    if animationMixer.primaryClipID != "idle_breathing" { idleBreathingAnimation?.start(blendInDuration: 0.25) }
+                    gait = nil
+                    stepLength = 1
+                    isWalking = false
+                    isSlowRunning = false
+                    isRunning = false
                 } else {
-                    walkingAnimation?.matchTravelSpeed(moveSpeed)
+                    showGait(at: speed, pace: pace)
+                    isWalking = gait == .walk
+                    isSlowRunning = gait == .jog
+                    isRunning = gait == .run
                 }
-            } else if isSlowRunning {
-                slowRunAnimation?.matchTravelSpeed(moveSpeed)
-            } else if isRunning {
-                fastRunAnimation?.matchTravelSpeed(moveSpeed)
             }
-
-            let moveDistance = moveSpeed * CGFloat(deltaTime)
+            let moveDistance = currentHorizontalSpeed * CGFloat(deltaTime)
 
             // Check collision for next position.
             // During cross-display bezel departure/entry or same-display Space sprints across desktops,
             // bypass side-window collisions so windows on intermediate or destination desktops never trap the pet.
-            let nextX = characterNode.position.x + moveDistance * (dx > 0 ? 1 : -1)
+            let nextX = characterNode.position.x + moveDistance * heading
             let proposedPosition = SCNVector3(nextX, characterNode.position.y, characterNode.position.z)
             let isDepartingOnGround = crossDisplayDepartureGeometry != nil && !isOnWindowTop && !isFalling
             let isInBezelEntryCorridor = crossDisplayEntryGeometry?.isInEntryCorridor(
@@ -2817,11 +3081,11 @@ class PetController {
             let collisionWindowID = bypassWindowSideCollision ? nil : checkCollision(at: proposedPosition)
 
             if collisionWindowID == nil {
-                if moveDistance < abs(dx) {
-                    characterNode.position.x += moveDistance * (dx > 0 ? 1 : -1)
-                } else {
+                if isGoingThere, moveDistance >= abs(dx) {
                     // Arrived
                     characterNode.position.x = effectiveTargetX
+                } else {
+                    characterNode.position.x += moveDistance * heading
                 }
             } else if isWalkingToSit, let corner = scriptedSitCornerX, abs(characterNode.position.x - corner) <= threshold {
                 // Within threshold of sit corner; snap to corner so next frame we hit the else branch and play sit-down
@@ -2921,6 +3185,10 @@ class PetController {
 
             // Not moving - check for mouse behaviors and idle animations
             currentHorizontalSpeed = 0
+            cruiseSpeed = 0
+            stepLength = 1
+            gait = nil
+            isUnderWay = false
             isCompletingSpaceSprint = false
             spaceSprintSpeedBoost = 1.0
             if autonomousDestinationX != nil {
@@ -2956,7 +3224,7 @@ class PetController {
 
             // Playing sit-down animation (rotate + stand→sit); smoothly reverse if user moves mouse
             if isPlayingSitDown {
-                let mouseMovedWhileSittingDown = sitStartTargetX != nil
+                let mouseMovedWhileSittingDown = !isObeyingSit && sitStartTargetX != nil
                     && abs(targetX - sitStartTargetX!) > threshold * 1.35
                 if mouseMovedWhileSittingDown {
                     _ = requestGracefulStandUp()
@@ -3097,7 +3365,7 @@ class PetController {
     }
 
     private func applyCharacterMaterial(_ material: SCNMaterial) {
-        if let diffuse = loadAssetImage(PetConfig.diffuseTexture) {
+        if let diffuse = loadAssetImage(PetConfig.diffuseTexture) ?? loadAssetImage(PetConfig.originalDiffuseTexture) {
             material.diffuse.contents = diffuse
         }
         material.multiply.contents = nil
@@ -3105,13 +3373,14 @@ class PetController {
         // binds spec/bump. Clear those or she renders as a cyan ghost.
         material.transparent.contents = nil
         material.transparency = 1
-        material.normal.contents = nil
         material.specular.contents = nil
         material.emission.contents = nil
-        material.metalness.contents = nil
-        material.roughness.contents = nil
+        material.normal.contents = loadAssetImage(PetConfig.normalTexture)
+        material.normal.intensity = 0.8
+        material.metalness.contents = NSNumber(value: 0)
+        material.roughness.contents = loadAssetImage(PetConfig.roughnessTexture) ?? NSNumber(value: 0.74)
         material.ambient.contents = NSColor.white
-        material.lightingModel = .constant
+        material.lightingModel = .physicallyBased
         material.blendMode = .replace
         material.isDoubleSided = true
         material.writesToDepthBuffer = true
@@ -3143,6 +3412,14 @@ class PetController {
             let bindHips = hips.convertPosition(SCNVector3Zero, to: characterVisualNode)
             bindHipsXZ = CGPoint(x: CGFloat(bindHips.x), y: CGFloat(bindHips.z))
         }
+        bodyParts = [("mixamorig_Head", 14), ("mixamorig_Hips", 10), ("mixamorig_Spine2", 10)].compactMap { name, radius in
+            characterVisualNode.childNode(withName: name, recursively: true).map { ($0, radius) }
+        }
+        gaze = Gaze(body: characterVisualNode)
+        if let right = Limb(in: characterVisualNode, upper: "mixamorig_RightArm", lower: "mixamorig_RightForeArm", end: "mixamorig_RightHand"),
+           let left = Limb(in: characterVisualNode, upper: "mixamorig_LeftArm", lower: "mixamorig_LeftForeArm", end: "mixamorig_LeftHand") {
+            arms = (right, left)
+        }
         soleSamples.removeAll()
         for name in ["mixamorig_LeftFoot", "mixamorig_LeftToe_End", "mixamorig_RightFoot", "mixamorig_RightToe_End"] {
             guard let bone = characterVisualNode.childNode(withName: name, recursively: true) else { continue }
@@ -3151,6 +3428,7 @@ class PetController {
             let localSolePoint = bone.convertPosition(projected, from: characterVisualNode)
             soleSamples.append((bone: bone, localSolePoint: localSolePoint))
         }
+        footPlanter = FootPlanter(body: characterVisualNode, soles: soleSamples)
         cachedClimbHands = ["mixamorig_LeftHandMiddle1", "mixamorig_RightHandMiddle1"].compactMap {
             characterVisualNode.childNode(withName: $0, recursively: true)
         }
@@ -3161,44 +3439,8 @@ class PetController {
         characterNode.physicsBody?.categoryBitMask = 1 // Category 1: Character
         characterNode.physicsBody?.collisionBitMask = 2 | 4 // Collides with Windows (2) and Floor (4 if set)
         
-        // --- Custom Lighting Setup ---
-        // Character lives near (worldSize.width - 200, …, 0), not the origin — a world-fixed spot
-        // aimed at (0,0,0) missed the pet and left it mostly ambient-lit (dim on PBR).
+        lighting = PetLighting(scene: scene)
 
-        // 1. Ambient Light (Soft fill)
-        let ambientLight = SCNLight()
-        ambientLight.type = .ambient
-        ambientLight.intensity = 1000
-        let ambientNode = SCNNode()
-        ambientNode.light = ambientLight
-        scene.rootNode.addChildNode(ambientNode)
-
-        // 2. Directional “sun” so the whole desktop strip stays evenly lit
-        let fillLight = SCNLight()
-        fillLight.type = .directional
-        fillLight.intensity = 700
-        fillLight.castsShadow = false
-        let fillNode = SCNNode()
-        fillNode.light = fillLight
-        fillNode.eulerAngles = SCNVector3(-0.55, 0.35, 0)
-        scene.rootNode.addChildNode(fillNode)
-
-        // 3. Spotlight (Key light + Shadows), parented to character so it always hits the mesh
-        let spotLight = SCNLight()
-        spotLight.type = .spot
-        spotLight.intensity = 800
-        spotLight.castsShadow = true
-        spotLight.shadowColor = NSColor.black.withAlphaComponent(0.32)
-        spotLight.shadowRadius = 12.0
-        spotLight.spotInnerAngle = 12
-        spotLight.spotOuterAngle = 65
-
-        let spotLightNode = SCNNode()
-        spotLightNode.light = spotLight
-        spotLightNode.position = SCNVector3(160, 420, 340)
-        spotLightNode.look(at: SCNVector3(0, 120, 0))
-        characterNode.addChildNode(spotLightNode)
-        
         // --- Floor Setup ---
         // --- Floor Setup ---
         // Replaced SCNFloor with SCNPlane to avoid "Pass FloorPass is not linked to the rendering graph" error
@@ -3386,6 +3628,23 @@ class PetController {
             fileName: PetConfig.afterFallingStandingAnimationFile,
             config: PetAnimationMixer.ClipConfig(isLooping: false, groundingMode: .full, stabilizeHipsXZ: true)
         )
+
+        // These carry the body along, so they play on the spot while the controller moves the pet.
+        for (id, file, grounding) in (KickClip.grounded + [.flying]).map({ ($0.id, $0.file, ClipGroundingMode.full) }) + [
+            // In these the floor is where it should be, also while the feet are in the air.
+            (LandingMove.roll.id, PetConfig.rollAnimationFile, .antiPenetrationOnly),
+            (LandingMove.crouch.id, PetConfig.jumpLandingAnimationFile, .antiPenetrationOnly),
+            (reelInClipID, PetConfig.reelInAnimationFile, .full),
+            (Stomp.clipID, PetConfig.stompAnimationFile, .full),
+            (hookReadyClipID, PetConfig.hookThrowAnimationFile, .full),
+            (hookThrowClipID, PetConfig.hookThrowAnimationFile, .full),
+        ] {
+            _ = mixer.registerClip(
+                id: id,
+                fileName: file,
+                config: PetAnimationMixer.ClipConfig(isLooping: false, groundingMode: grounding, stabilizeHipsXZ: true)
+            )
+        }
 
         // Pre-warm landing impact frames and audio so playback is instant
         _ = LandingImpactAnimation.shared
@@ -4229,6 +4488,7 @@ class PetController {
 
     /// If sitting, starts the stand-up animation. Used by both mouse-move, Space transitions, and explicit standUp().
     private func triggerStandUp(speedMultiplier: Double = 1.0) {
+        isObeyingSit = false
         guard isSitting, !isStandingUp else { return }
         isStandingUp = true
         sitStartTargetX = nil
@@ -4507,6 +4767,7 @@ class PetController {
             surpriseAnimation?.stop(blendOutDuration: blendOutDuration)
             animationMixer.cancelCompletion(for: thoughtfulHeadNodClipID)
             isPerformingMouseBehavior = false
+            isHoldingForReaction = false
             mouseHoverStartTime = nil
         }
     }
@@ -4636,18 +4897,22 @@ class PetController {
     private func performMouseBehavior(
         name: String,
         currentTime: TimeInterval,
+        holdsPosition: Bool = false,
         startClip: (@escaping () -> Void) -> Void
     ) {
+        guard !isKicking else { return }
         if isDancing { stopDance() }
         stopAllIdleAnimations()
         stopAllMouseBehaviors()
         isPerformingMouseBehavior = true
+        isHoldingForReaction = holdsPosition
         lastMouseBehaviorTimes[name] = currentTime
         desiredYawAngle = 0
 
         let onComplete: () -> Void = { [weak self] in
             guard let self, self.isPerformingMouseBehavior else { return }
             self.isPerformingMouseBehavior = false
+            self.isHoldingForReaction = false
             self.mouseHoverStartTime = nil
             guard !self.isWalking && !self.isRunning && !self.isSlowRunning && !self.isJumping
                 && !self.isClimbing && !self.isClimbingRope && !self.isFalling
@@ -4788,35 +5053,35 @@ class PetController {
     
     /// Play surprise reaction (e.g. sudden movement near pet). Programmatic trigger.
     func playSurprise() {
-        performMouseBehavior(name: "surprise", currentTime: CACurrentMediaTime()) { [weak self] done in
+        performMouseBehavior(name: "surprise", currentTime: CACurrentMediaTime(), holdsPosition: true) { [weak self] done in
             self?.surpriseAnimation?.start(onComplete: done)
         }
     }
     
     /// Play angry reaction. Programmatic trigger.
     func playAngry() {
-        performMouseBehavior(name: "angry", currentTime: CACurrentMediaTime()) { [weak self] done in
+        performMouseBehavior(name: "angry", currentTime: CACurrentMediaTime(), holdsPosition: true) { [weak self] done in
             self?.angryEmotionAnimation?.start(onComplete: done)
         }
     }
     
     /// Play double hand wave. Programmatic trigger.
     func playDoubleHandWave() {
-        performMouseBehavior(name: "doubleWave", currentTime: CACurrentMediaTime()) { [weak self] done in
+        performMouseBehavior(name: "doubleWave", currentTime: CACurrentMediaTime(), holdsPosition: true) { [weak self] done in
             self?.doubleHandWaveAnimation?.start(onComplete: done)
         }
     }
     
     /// Play one hand wave. Programmatic trigger.
     func playOneHandWave() {
-        performMouseBehavior(name: "oneWave", currentTime: CACurrentMediaTime()) { [weak self] done in
+        performMouseBehavior(name: "oneWave", currentTime: CACurrentMediaTime(), holdsPosition: true) { [weak self] done in
             self?.oneHandWaveAnimation?.start(onComplete: done)
         }
     }
     
     /// Play pointing gesture. Programmatic trigger.
     func playPointing() {
-        performMouseBehavior(name: "pointing", currentTime: CACurrentMediaTime()) { [weak self] done in
+        performMouseBehavior(name: "pointing", currentTime: CACurrentMediaTime(), holdsPosition: true) { [weak self] done in
             self?.pointingGestureAnimation?.start(onComplete: done)
         }
     }
@@ -4900,7 +5165,10 @@ class PetController {
     func goSit() {
         let screenWidth = currentScreenSize.width > 0 ? currentScreenSize.width : activeScreenFrame.width
         guard screenWidth > 0 else { return }
-        guard !isSitting && !isWalkingToSit && !isOnWindowTop && !isClimbing && !isFalling else { return }
+        guard !isSitting && !isWalkingToSit && !isOnWindowTop && !isClimbing && !isFalling && !isKicking else { return }
+        if isDancing { stopDance() }
+        stopAllMouseBehaviors()
+        isObeyingSit = true
         sitIdleTriggered = true
         isWalkingToSit = true
         let scaleFactor = CGFloat(max(0.05, characterNode.scale.x))
@@ -5110,6 +5378,7 @@ class PetController {
 
         autonomousWallSitOnArrival = false
         autonomousTargetWindowID = nil
+        isObeyingMove = false
         autonomousDestinationX = chosenX
         return true
     }
@@ -5124,9 +5393,13 @@ class PetController {
               !isReadingAttention,
               !isClimbing,
               !isClimbingRope,
-              !isFalling else {
+              !isFalling,
+              !isKicking else {
             return false
         }
+        if isDancing { stopDance() }
+        stopAllMouseBehaviors()
+        isObeyingMove = false
 
         if isOnWindowTop {
             if wallSitAfterClimb && !isWallSitting && !isPlayingWallSitTransition {
@@ -5159,6 +5432,7 @@ class PetController {
         autonomousTargetWindowID = targetWindow.id
         autonomousWallSitOnArrival = wallSitAfterClimb
         autonomousDestinationX = aimX
+        isObeyingMove = true
         return true
     }
 
@@ -5402,6 +5676,7 @@ class PetController {
     
     /// Toggle or summon: if pet is hidden, show and play drop; if visible and not dropping, hide. Called from "Pet" menu.
     func startPetDrop() {
+        guard !isKicking else { return }
         if characterNode.isHidden {
             // Enable: show pet and play drop-from-top
             characterNode.isHidden = false
@@ -5517,10 +5792,771 @@ class PetController {
         )
     }
 
+    // MARK: - Window Kick
+
+    /// Runs up to a window and kicks it away. Ignored while another kick is still going on.
+    func kick(_ window: KickableWindow) {
+        guard !characterNode.isHidden, !isKicking, !isPetDropInProgress else { return }
+        kickLock.withLock { requestedKick = window }
+    }
+
+    /// Puts a window that is still in the air back at once, for example when the app quits.
+    func returnKickedWindow() {
+        targetWindow?.cancel()
+        wreckage.forEach { $0.cancel() }
+    }
+
+    /// The part of the world a window on the pet's screen covers, with y pointing up.
+    private func worldFrame(of window: KickableWindow) -> CGRect {
+        let screen = activeScreenFrame
+        let left = CGFloat(activeDesktopIndex) * currentScreenSize.width
+        return CGRect(
+            x: window.frame.minX - screen.minX + left,
+            y: primaryScreenHeight - window.frame.maxY - screen.minY,
+            width: window.frame.width,
+            height: window.frame.height
+        )
+    }
+
+    /// Runs one frame of the kick. Returns false when the pet is not kicking.
+    private func updateKick(deltaTime: CGFloat, time: TimeInterval, scaleFactor: CGFloat) -> Bool {
+        if let window = kickLock.withLock({ let window = requestedKick; requestedKick = nil; return window }) {
+            prepareKick(window, scaleFactor: scaleFactor)
+        }
+        wantedLean = 0
+        wantedCrouch = 0
+        wantedSpread = 0
+        ropeWork = nil
+        updateDroppedRope(deltaTime: deltaTime, scaleFactor: scaleFactor)
+        guard isKicking else { return false }
+        if characterNode.isHidden {
+            finishKick()
+            return false
+        }
+        lastActivityTime = time
+        kickTime += deltaTime
+
+        switch kickPhase {
+        case .none:
+            return false
+        case .squatting, .stomping:
+            advanceStomp(scaleFactor: scaleFactor)
+        case .falling:
+            advanceFall(scaleFactor: scaleFactor)
+        case .landing:
+            recoverFromFall(scaleFactor: scaleFactor)
+        case .turning:
+            // Come to a stop and turn round first. Nobody runs sideways.
+            kickVelocity.dx *= exp(-9 * deltaTime)
+            characterNode.position.x += kickVelocity.dx * deltaTime
+            clampCharacterWorldX()
+            desiredYawAngle = kickRunDirection * .pi / 2
+            if isFacingRun { startRunning(scaleFactor: scaleFactor) }
+        case .backingUp:
+            guard let plan = kickPlan, let start = plan.runUpStart else { finishKick(); return false }
+            if run(to: start, arrivingAt: 40, deltaTime: deltaTime, scaleFactor: scaleFactor) {
+                turn(plan.direction, distance: abs(plan.launch.x - start), then: .runningUp)
+            }
+        case .runningUp:
+            runToWindow(deltaTime: deltaTime, scaleFactor: scaleFactor)
+        case .kicking:
+            guard let plan = kickPlan else { finishKick(); return false }
+            let position = plan.position(at: min(kickTime, plan.timeToContact), scale: scaleFactor)
+            characterNode.position = SCNVector3(position.x, position.y, 0)
+            playKick(plan, at: kickTime)
+            if !hasSwung, plan.timeToContact - kickTime < 0.17 {
+                hasSwung = true
+                KickSounds.shared.whoosh()
+            }
+            if kickTime >= plan.timeToContact { land(plan, scaleFactor: scaleFactor) }
+        case .followingThrough:
+            followThrough(scaleFactor: scaleFactor)
+        case .twirling, .throwingHook, .reelingIn, .pulling:
+            pull(scaleFactor: scaleFactor)
+        case .stumbling:
+            stumble(deltaTime: deltaTime, scaleFactor: scaleFactor)
+        case .watching:
+            // Take in what just happened before moving on.
+            let hasSettled = wreckage.last?.isMoving != true
+            if kickTime > 2.6 || (hasSettled && kickTime > 1) {
+                finishKick()
+                return false
+            }
+        }
+        kickReach = nil
+        if let plan = kickPlan, kickPhase == .kicking || kickPhase == .followingThrough && kickTime < 0.03 {
+            // Guide the sole onto its mark at the very end of the kick.
+            let toGo = kickPhase == .kicking ? plan.timeToContact - kickTime : 0, share = 1 - min(max(toGo, 0) / 0.1, 1)
+            kickReach = (plan.contact, plan.clip.kicksWithRightFoot, share * share * share)
+        }
+        if let window = wreckage.last ?? targetWindow { gazeTarget = window.isMoving ? window.center : kickPlan?.contact ?? pullPlan?.hook ?? window.center }
+        return true
+    }
+
+    private func prepareKick(_ window: KickableWindow, scaleFactor: CGFloat) {
+        let perch = isOnWindowTop ? currentSupportWindow : nil
+        // Go on at the speed the pet already has.
+        let speed = isWalking || isRunning || isSlowRunning ? currentHorizontalSpeed * heading : 0
+        currentHorizontalSpeed = 0
+        resetStateForScriptedDanceAtGround()
+        isStandingUp = false
+        positionBeforeSitToStand = nil
+        isSafetyJumping = false
+        autonomousDestinationX = nil
+        autonomousTargetWindowID = nil
+        isObeyingMove = false
+        clearMouseHistory()
+        kickVelocity = CGVector(dx: speed, dy: 0)
+        kickTime = 0
+        kickPlan = nil
+        pullPlan = nil
+        kickSupport = nil
+        gazeTarget = nil
+        stepLength = 1
+        KickSounds.shared.prepare()
+        hasSwung = false
+
+        let left = CGFloat(activeDesktopIndex) * currentScreenSize.width
+        targetWindow = FlyingWindow(
+            window: window, frame: worldFrame(of: window), scene: scene, scale: scaleFactor,
+            screen: CGRect(x: left, y: 0, width: currentScreenSize.width, height: currentScreenSize.height),
+            effects: kickEffects
+        )
+        if let perch, perch.id == window.id {
+            startStomp(scaleFactor: scaleFactor)
+        } else if perch != nil, let plan = makeKickPlan(isOnFloor: false, scaleFactor: scaleFactor) {
+            kickPlan = plan
+            targetWindow?.expectKick(at: plan.contact)
+            startKick(plan)
+        } else if characterNode.position.y > 1 {
+            // Hop down in front of the window first.
+            let direction: CGFloat = (targetWindow?.frame.midX ?? 0) >= characterNode.position.x ? 1 : -1
+            startFall(velocity: CGVector(dx: direction * 100 * scaleFactor, dy: 105 * scaleFactor), direction: direction, onto: nil, scaleFactor: scaleFactor)
+        } else {
+            startRunUp(scaleFactor: scaleFactor)
+        }
+    }
+
+    private func makeKickPlan(isOnFloor: Bool, scaleFactor: CGFloat) -> KickPlan? {
+        guard let target = targetWindow else { return nil }
+        let left = CGFloat(activeDesktopIndex) * currentScreenSize.width
+        return KickPlan.make(
+            window: target.frame,
+            pet: CGPoint(x: characterNode.position.x, y: characterNode.position.y),
+            isOnFloor: isOnFloor,
+            arena: KickPlan.Arena(minX: left, maxX: left + currentScreenSize.width),
+            scale: scaleFactor,
+            variation: kickVariation,
+            facing: sin(characterNode.eulerAngles.y)
+        )
+    }
+
+    // MARK: Stomping
+
+    /// The window is right under the pet, so there is no need to climb down first: jump on it until it breaks.
+    private func startStomp(scaleFactor: CGFloat) {
+        guard let target = targetWindow else { finishKick(); return }
+        characterNode.position.x = min(max(characterNode.position.x, target.frame.minX + 30), target.frame.maxX - 30)
+        characterNode.position.y = target.frame.maxY
+        stompSpot = CGPoint(x: characterNode.position.x, y: target.frame.maxY)
+        stomp = Stomp(room: (currentScreenSize.height - target.frame.maxY) / scaleFactor - 178)
+        target.expectStomp(at: CGPoint(x: stompSpot.x, y: stompSpot.y - 4))
+        kickPhase = .squatting
+        kickTime = 0
+        // Seen from the side, a jump is easier to read.
+        desiredYawAngle = (sin(characterNode.eulerAngles.y) < -0.3 ? -1 : 1) * 1.1
+        animationMixer.transition(to: Stomp.clipID, blendDuration: 0.2, startTime: Double(Stomp.start))
+    }
+
+    private func advanceStomp(scaleFactor: CGFloat) {
+        guard let stomp, let target = targetWindow else { finishKick(); return }
+        gazeTarget = stompSpot
+        if kickPhase == .squatting {
+            // Deep down, to jump as high as possible.
+            wantedCrouch = 13 * sin(min(kickTime / stomp.windUp, 1) * .pi)
+            guard kickTime >= stomp.windUp else { return }
+            kickTime -= stomp.windUp
+            kickPhase = .stomping
+            kickStartHips = hipsWithoutSink
+        }
+        let time = min(kickTime, stomp.airTime), share = time / stomp.airTime
+        isOffTheGround = true
+        characterNode.position.y = stompSpot.y + stomp.rise(at: time) * scaleFactor
+        airborneHips = kickStartHips + (89 - kickStartHips) * min(share * 3, 1)
+        if let now = animationMixer.currentTime(of: Stomp.clipID) {
+            animationMixer.setRate(Double(min(max((stomp.clipTime(at: time) - CGFloat(now)) / max(frameDelta, 0.004), 0), 3)), for: Stomp.clipID)
+        }
+        guard kickTime >= stomp.airTime else { return }
+
+        // The window takes most of the blow. The pet breaks through and comes down in front of it.
+        target.stomp(at: CGPoint(x: stompSpot.x, y: stompSpot.y - 4), speed: stomp.speed * 0.8 * scaleFactor)
+        releaseTarget()
+        KickSounds.shared.kick()
+        KickSounds.shared.landing(force: 1)
+        absorb(speed: stomp.speed * 0.6, since: 0)
+        self.stomp = nil
+        let left = CGFloat(activeDesktopIndex) * currentScreenSize.width, roll = 340 * scaleFactor
+        let nearSide: CGFloat = stompSpot.x < target.frame.midX ? -1 : 1
+        let direction = [nearSide, -nearSide].first { stompSpot.x + $0 * roll > left + 60 && stompSpot.x + $0 * roll < left + currentScreenSize.width - 60 } ?? -nearSide
+        let below = surfaceBelowPet(excluding: kickedWindowIDs).window
+        startFall(
+            velocity: CGVector(dx: direction * 70 * scaleFactor, dy: -stomp.speed * 0.35 * scaleFactor), direction: direction,
+            onto: below, scaleFactor: scaleFactor
+        )
+    }
+
+    // MARK: Running up
+
+    private func startRunUp(scaleFactor: CGFloat) {
+        characterNode.position.y = 0
+        isOffTheGround = false
+        airborneHips = nil
+        kickPlan = makeKickPlan(isOnFloor: true, scaleFactor: scaleFactor)
+        if let kickPlan {
+            targetWindow?.expectKick(at: kickPlan.contact)
+        } else if let target = targetWindow {
+            // Out of reach for any jump, so bring it down with a rope instead.
+            let left = CGFloat(activeDesktopIndex) * currentScreenSize.width
+            let plan = PullPlan.make(
+                window: target.frame, petX: characterNode.position.x,
+                arena: KickPlan.Arena(minX: left, maxX: left + currentScreenSize.width), scale: scaleFactor,
+                facing: sin(characterNode.eulerAngles.y)
+            )
+            pullPlan = plan
+            target.expectHook(at: plan.hook)
+        }
+        let x = CGFloat(characterNode.position.x)
+        if let start = kickPlan?.runUpStart {
+            turn(start >= x ? 1 : -1, distance: abs(start - x), then: .backingUp)
+        } else if let kickPlan {
+            // Always towards the window, also when the kick starts right here.
+            turn(kickPlan.direction, distance: abs(kickPlan.launch.x - x), then: .runningUp)
+        } else if let pullPlan {
+            turn(abs(pullPlan.readyX - x) < 2 ? pullPlan.direction : pullPlan.readyX > x ? 1 : -1, distance: abs(pullPlan.readyX - x), then: .runningUp)
+        }
+    }
+
+    /// True once the pet faces the way it is going to run. For a short run it has to be turned all the way, because
+    /// there is no time left to do it on the way.
+    private var isFacingRun: Bool {
+        sin(characterNode.eulerAngles.y) * kickRunDirection > (kickRunDistance > 140 ? 0.6 : 0.99)
+    }
+
+    /// Turns on the spot if needed, and then starts to run.
+    private func turn(_ direction: CGFloat, distance: CGFloat, then phase: KickPhase) {
+        kickRunDirection = direction
+        kickRunDistance = distance
+        phaseAfterTurn = phase
+        stepLength = 1
+        if isFacingRun {
+            startRunning(scaleFactor: characterNode.scale.x)
+        } else {
+            kickPhase = .turning
+            if !isIdleBreathing { playIdleBreathing(blendInDuration: 0.25) }
+        }
+    }
+
+    private func startRunning(scaleFactor: CGFloat) {
+        kickPhase = phaseAfterTurn
+        isIdleBreathing = false
+    }
+
+    private func runToWindow(deltaTime: CGFloat, scaleFactor: CGFloat) {
+        if let plan = kickPlan {
+            if run(to: plan.launch.x, arrivingAt: plan.approachSpeed, stride: plan.clip.stride, deltaTime: deltaTime, scaleFactor: scaleFactor) { startKick(plan) }
+            return
+        }
+        guard let plan = pullPlan else { finishKick(); return }
+        if run(to: plan.readyX, arrivingAt: 40, deltaTime: deltaTime, scaleFactor: scaleFactor) {
+            kickPhase = .twirling
+            kickTime = 0
+            kickVelocity = .zero
+            stepLength = 1
+            desiredYawAngle = plan.direction * .pi / 2
+            animationMixer.transition(to: hookReadyClipID, blendDuration: 0.22, rate: 0.4, startTime: 0)
+        }
+    }
+
+    /// Runs along the floor, speeding up and slowing down the way a person does. Returns true on arrival.
+    /// `stride` is where in the stride the pet has to be by then.
+    private func run(to targetX: CGFloat, arrivingAt endSpeed: CGFloat, stride: CGFloat? = nil, deltaTime: CGFloat, scaleFactor: CGFloat) -> Bool {
+        let left = targetX - characterNode.position.x
+        let direction: CGFloat = abs(left) < 1 ? kickRunDirection : left > 0 ? 1 : -1
+        let distance = abs(left) / scaleFactor, end = endSpeed / scaleFactor
+        desiredYawAngle = direction * .pi / 2
+        let before = max(kickVelocity.dx * direction, 0) / scaleFactor
+        let facing = min(max((sin(characterNode.eulerAngles.y) * direction - 0.1) / 0.7, 0), 1)
+        let pace = Pace.eager, top = PetConfig.runSpeed
+        let speed = pace.speed(after: deltaTime, from: before, top: top * facing, distance: distance, endSpeed: end)
+        kickVelocity.dx = speed * direction * scaleFactor
+        wantedLean = lean(from: before, to: speed)
+
+        var start = Footwork.rightFootFirst, hurry: CGFloat = 1
+        if let stride {
+            // Set off with the foot that makes it come out right, and fine-tune on the way.
+            let coming = pace.strides(distance: distance, from: speed, top: top, endSpeed: end, gait: isStepping ? gait : nil)
+            if let strideNow {
+                hurry = Footwork.correction(stride: strideNow, goal: stride, coming: coming)
+            } else {
+                start = Footwork.start(goal: stride, coming: coming)
+            }
+        }
+        showGait(at: speed, pace: pace, startingAt: start, hurry: hurry)
+        if stride != nil {
+            // The last step reaches out in front to stop the body.
+            let toGo = distance / max(speed, 1), reach = 1 - min(toGo / 0.24, 1)
+            stepLength += (1 - stepLength) * reach * reach * (3 - 2 * reach)
+        }
+
+        if speed * deltaTime >= distance || abs(left) < 1.5 {
+            characterNode.position.x = targetX
+            arrivedEarlyBy = max(deltaTime - distance / max(speed, 1), 0)
+            return true
+        }
+        characterNode.position.x += kickVelocity.dx * deltaTime
+        return false
+    }
+
+    // MARK: Kicking
+
+    private func startKick(_ plan: KickPlan) {
+        kickPhase = .kicking
+        // The run usually ends part of the way through a frame. Losing the rest would show as a hitch.
+        kickTime = arrivedEarlyBy
+        arrivedEarlyBy = 0
+        stepLength = 1
+        isOffTheGround = plan.style == .leap
+        // Never the same kick twice in a row when more than one fits.
+        kickVariation += Int.random(in: 1...2)
+        kickStartHips = hipsWithoutSink
+        desiredYawAngle = plan.direction * .pi / 2
+        animationMixer.transition(to: plan.clip.id, blendDuration: plan.style == .planted ? 0.16 : 0.12, startTime: Double(max(plan.clipTime(at: 0), 0)))
+        guard plan.style != .leap else { return }
+        characterNode.position.x = plan.position(at: kickTime, scale: characterNode.scale.x).x
+        playKick(plan, at: kickTime)
+    }
+
+    /// Keeps the clip, and in a jump the height of the body, exactly where the plan has them.
+    private func playKick(_ plan: KickPlan, at time: CGFloat) {
+        if let now = animationMixer.currentTime(of: plan.clip.id) {
+            let rate = (plan.clipTime(at: time) - CGFloat(now)) / max(frameDelta, 0.004)
+            animationMixer.setRate(Double(min(max(rate, 0), 4)), for: plan.clip.id)
+        }
+        guard case .flying(let jump) = plan.style else { return }
+        if time < jump.landing {
+            isOffTheGround = time > KickJump.takeOff * 0.8
+            // The run ends with the hips a little above or below standing height.
+            let left = max(1 - time / KickJump.takeOff, 0)
+            airborneHips = jump.hips(at: time) + (kickStartHips - KickJump.hipsStanding) * left * left
+        } else if airborneHips != nil {
+            airborneHips = nil
+            isOffTheGround = false
+            absorb(speed: jump.landingSpeed - 130, since: time - jump.landing)
+            KickSounds.shared.landing(force: 0.55)
+            kickEffects.dust(at: CGPoint(x: characterNode.position.x, y: 0), strength: 0.45)
+        }
+    }
+
+    /// The sole meets the window.
+    private func land(_ plan: KickPlan, scaleFactor: CGFloat) {
+        #if DEBUG
+        kickMark = plan.contact
+        print("KICK used \(plan.clip.id)")
+        #endif
+        kickPhase = .followingThrough
+        kickTime = 0
+        #if DEBUG
+        FrameLog.shared.mark("foot lands", at: CACurrentMediaTime())
+        #endif
+        targetWindow?.kick(at: plan.contact, direction: plan.direction)
+        releaseTarget()
+        KickSounds.shared.kick()
+        // The window takes some of the speed with it, so the steps that follow are shorter.
+        stepLength = plan.clip.followThrough
+        if plan.style == .leap {
+            // In the air there is nothing to push against, so the pet bounces back a little.
+            let falling = plan.launchVelocity.dy - KickPlan.gravity(scale: scaleFactor) * plan.timeToContact
+            startFall(
+                velocity: CGVector(dx: -plan.direction * 40 * scaleFactor, dy: falling), direction: plan.direction,
+                onto: surfaceBelowPet(excluding: kickedWindowIDs).window, scaleFactor: scaleFactor
+            )
+        }
+    }
+
+    private func followThrough(scaleFactor: CGFloat) {
+        guard let plan = kickPlan else { finishKick(); return }
+        let time = plan.timeToContact + kickTime
+        let position = plan.position(at: time, scale: scaleFactor)
+        characterNode.position = SCNVector3(position.x, position.y, 0)
+        clampCharacterWorldX()
+        playKick(plan, at: time)
+        // Let the leg come down and the weight settle before doing anything else.
+        if plan.clipTime(at: time) > plan.clip.end { watch(on: nil) }
+    }
+
+    /// Stands still for a moment and looks at the damage.
+    private func watch(on support: MacPetWindow?) {
+        kickPhase = .watching
+        kickTime = 0
+        kickSupport = support
+        kickVelocity = .zero
+        isOffTheGround = false
+        airborneHips = nil
+        stepLength = 1
+        if let direction = kickPlan?.direction ?? pullPlan?.direction ?? wreckage.last.map({ $0.center.x > characterNode.position.x ? 1 : -1 }) {
+            desiredYawAngle = direction * 1.22
+        }
+        playIdleBreathing(blendInDuration: 0.38)
+    }
+
+    private func finishKick() {
+        kickPhase = .none
+        kickPlan = nil
+        pullPlan = nil
+        fall = nil
+        stomp = nil
+        kickReach = nil
+        rope?.remove()
+        rope = nil
+        ropeWork = nil
+        ropeLength = 0
+        gazeTarget = nil
+        airborneHips = nil
+        isOffTheGround = false
+        stepLength = 1
+        // Only left over when something interrupted the kick: put the window back.
+        targetWindow?.cancel()
+        targetWindow = nil
+        if let window = kickSupport {
+            isOnWindowTop = true
+            currentSupportWindow = window
+            lastSupportWindowFrame = window.frame
+        }
+        kickSupport = nil
+    }
+
+    // MARK: Falling and landing
+
+    /// Lets the knees take up a landing at `speed`, in centimetres per second, that happened `since` seconds ago.
+    private func absorb(speed: CGFloat, since: CGFloat) {
+        let speed = min(max(speed, 0), 700)
+        bodySink.velocity += speed
+        bodySink.value += speed * since
+    }
+
+    /// Falls under gravity from here, onto `support` or the floor.
+    private func startFall(velocity: CGVector, direction: CGFloat, onto support: MacPetWindow?, scaleFactor: CGFloat) {
+        let start = CGPoint(x: characterNode.position.x, y: characterNode.position.y)
+        let ground = support.map { windowTopSceneY($0) } ?? 0
+        let duration = LandingMove.fallTime(drop: start.y - ground, upwardSpeed: velocity.dy, gravity: KickPlan.gravity(scale: scaleFactor))
+        // Roll after a big drop, if there is room for it.
+        let left = CGFloat(activeDesktopIndex) * currentScreenSize.width
+        let end = start.x + velocity.dx * duration + direction * (LandingMove.roll.travel.distances.last ?? 0) * scaleFactor
+        let hasRoom = support == nil && end > left + 60 && end < left + currentScreenSize.width - 60
+        let isHigh = start.y - ground > 110 * scaleFactor
+        fall = Fall(
+            start: start, velocity: velocity, ground: ground, support: support, duration: duration,
+            move: isHigh && hasRoom ? .roll : .crouch, direction: direction, hipsAtStart: hipsWithoutSink
+        )
+        kickPhase = .falling
+        kickTime = 0
+        isOffTheGround = true
+        desiredYawAngle = direction * .pi / 2
+    }
+
+    private func advanceFall(scaleFactor: CGFloat) {
+        guard var fall else { finishKick(); return }
+        let gravity = KickPlan.gravity(scale: scaleFactor), t = min(kickTime, fall.duration), left = fall.duration - t
+        characterNode.position.x = fall.start.x + fall.velocity.dx * t
+        characterNode.position.y = fall.start.y + fall.velocity.dy * t - gravity * t * t / 2
+        clampCharacterWorldX()
+        let share = t / max(fall.duration, 0.01)
+        airborneHips = fall.hipsAtStart + (fall.move.hips - fall.hipsAtStart) * share * share * (3 - 2 * share)
+        // The landing clip starts in the air, and has to reach the ground together with the pet.
+        if !fall.isMoving, left <= fall.move.touchdown / 0.55 {
+            fall.isMoving = true
+            self.fall = fall
+            let rate = min(fall.move.touchdown / max(left, 0.05), 1)
+            animationMixer.transition(
+                to: fall.move.id, blendDuration: min(0.24, left), rate: Double(rate),
+                startTime: Double(max(fall.move.touchdown - left * rate, 0))
+            )
+        }
+        guard kickTime >= fall.duration else { return }
+
+        characterNode.position.y = fall.ground
+        isOffTheGround = false
+        airborneHips = nil
+        animationMixer.setRate(1, for: fall.move.id)
+        let speed = gravity * fall.duration - fall.velocity.dy
+        absorb(speed: speed / scaleFactor - fall.move.sinkSpeed, since: kickTime - fall.duration)
+        kickEffects.dust(at: CGPoint(x: characterNode.position.x, y: fall.ground), strength: min(speed / 1100, 0.9))
+        KickSounds.shared.landing(force: speed / 1100)
+        kickPhase = .landing
+        kickTime = 0
+        self.fall?.touchdownX = characterNode.position.x
+    }
+
+    /// Follows the landing move until the pet is on its feet, then goes on with the kick.
+    private func recoverFromFall(scaleFactor: CGFloat) {
+        guard let fall else { finishKick(); return }
+        let time = fall.move.touchdown + kickTime
+        characterNode.position.x = fall.touchdownX + fall.direction * fall.move.travel.distance(at: time) * scaleFactor
+        if let support = fall.support {
+            let left = windowWorldX(support)
+            characterNode.position.x = min(max(characterNode.position.x, left + 24), left + support.frame.w - 24)
+        }
+        clampCharacterWorldX()
+        guard time > fall.move.end else { return }
+        let speed = fall.move.travel.speed(at: time)
+        self.fall = nil
+        if targetWindow == nil {
+            watch(on: fall.support)
+        } else {
+            kickVelocity = CGVector(dx: fall.direction * max(speed, 0) * scaleFactor, dy: 0)
+            startRunUp(scaleFactor: scaleFactor)
+        }
+    }
+
+    // MARK: Pulling
+
+    /// Throws a hook, then hauls the window down with both feet on the ground.
+    private func pull(scaleFactor: CGFloat) {
+        guard let plan = pullPlan, let window = targetWindow else { finishKick(); return }
+        let direction = plan.direction
+        // Angles count from the direction the pet faces, so everything is mirrored on the other side.
+        func spin(_ degrees: CGFloat, radius: CGFloat) -> (angle: CGFloat, radius: CGFloat) {
+            let angle = degrees * .pi / 180
+            return (direction > 0 ? angle : .pi - angle, radius * scaleFactor)
+        }
+        let hand = ropeHands?.front ?? CGPoint(x: characterNode.position.x, y: 120 * scaleFactor)
+        func distance(to point: CGPoint) -> CGFloat { hypot(point.x - hand.x, point.y - hand.y) }
+
+        switch kickPhase {
+        case .twirling:
+            // Swing the hook in a circle to build up speed.
+            let t = min(kickTime / 0.7, 1), turned = -90 + 600 * pow(t, 1.3)
+            wantedCrouch = 4
+            ropeWork = RopeWork(hook: plan.hook, spin: spin(turned, radius: 14 + 28 * min(t * 3, 1)), tail: 0, coil: 1, grip: min(kickTime / 0.2, 1))
+            guard t >= 1 else { return }
+            kickPhase = .throwingHook
+            kickTime = 0
+            hookFlight = nil
+            throwStartX = characterNode.position.x
+            animationMixer.transition(to: hookThrowClipID, blendDuration: 0.2, startTime: Double(HookThrow.start))
+
+        case .throwingHook:
+            // Lunge forward and let go on the way up.
+            let swing = HookThrow.release - HookThrow.start, rest = HookThrow.end - HookThrow.release
+            // After letting go, the arm stays up and the body comes to rest while the hook is in the air.
+            let clip = kickTime < swing ? HookThrow.start + kickTime : HookThrow.release + rest * (1 - exp(-(kickTime - swing) / rest))
+            characterNode.position.x = throwStartX + direction * HookThrow.travel.distance(at: clip) * scaleFactor
+            if let now = animationMixer.currentTime(of: hookThrowClipID) {
+                animationMixer.setRate(Double(min(max((clip - CGFloat(now)) / max(frameDelta, 0.004), 0), 3)), for: hookThrowClipID)
+            }
+            if hookFlight == nil, kickTime < swing {
+                ropeWork = RopeWork(
+                    hook: plan.hook, spin: spin(510 + 270 * kickTime / swing, radius: 42 + 10 * kickTime / swing), tail: 0, coil: 1,
+                    grip: max(1 - kickTime / 0.12, 0)
+                )
+                return
+            }
+            let flight = hookFlight ?? Throw(from: ropeHook, to: plan.hook, gravity: KickPlan.gravity(scale: scaleFactor))
+            if hookFlight == nil { KickSounds.shared.whoosh() }
+            hookFlight = flight
+            let time = min(kickTime - swing, flight.duration)
+            // The rope runs out behind the hook with some slack.
+            let hook = flight.position(at: time)
+            ropeLength = max(distance(to: hook) * 1.04 + 10 * scaleFactor, ropeLength)
+            ropeWork = RopeWork(hook: hook, length: ropeLength, tail: 0, coil: 1 - time / flight.duration)
+            guard kickTime - swing >= flight.duration else { return }
+            window.catchHook(at: plan.hook)
+            KickSounds.shared.hook()
+            kickPhase = .reelingIn
+            kickTime = 0
+            animationMixer.transition(to: reelInClipID, blendDuration: 0.3, rate: 1.8, startTime: 3)
+
+        case .reelingIn:
+            // Hand over hand until the rope is tight.
+            let t = min(kickTime / 0.75, 1), tight = distance(to: plan.hook)
+            ropeLength = max(ropeLength + (tight - ropeLength) * min(t * t * 0.35, 1), tight)
+            wantedSpread = 46
+            wantedCrouch = 3 + 4 * t
+            ropeWork = RopeWork(hook: plan.hook, length: ropeLength, tail: 90 * t * scaleFactor, grip: min(kickTime / 0.3, 1))
+            guard kickTime > 0.85 else { return }
+            kickPhase = .pulling
+            kickTime = 0
+            heavesDone = 0
+
+        default:
+            heave(plan, window: window, scaleFactor: scaleFactor)
+        }
+    }
+
+    /// Three heaves, each harder than the last, with the weight thrown back every time.
+    private func heave(_ plan: PullPlan, window: FlyingWindow, scaleFactor: CGFloat) {
+        let heaves = 3, heaveTime: CGFloat = 0.66
+        let index = min(Int(kickTime / heaveTime), heaves - 1), within = min((kickTime - CGFloat(index) * heaveTime) / heaveTime, 1)
+        // Throw the weight back quickly, hold, then ease off to take a new grip.
+        let effort = within < 0.3 ? sin(within / 0.3 * .pi / 2) : within < 0.62 ? 1 : 1 - 0.8 * (within - 0.62) / 0.38
+        let hold = min(kickTime / 0.2, 1), force = 0.8 + 0.1 * CGFloat(index)
+        animationMixer.setRate(0.15, for: reelInClipID)
+        wantedLean = -(0.1 + 0.27 * effort * force) * hold
+        wantedCrouch = 7 + 13 * effort * force
+        wantedSpread = 46
+        if index >= heavesDone, within > 0.06 {
+            heavesDone += 1
+            window.weaken(at: plan.hook, by: 0.3 + 0.16 * CGFloat(index))
+            kickEffects.dust(at: CGPoint(x: characterNode.position.x + plan.direction * 24 * scaleFactor, y: 0), strength: 0.3)
+        }
+
+        let strain = CGFloat(index) * 0.27 + effort * (0.3 + 0.08 * CGFloat(index)) + 0.02 * sin(kickTime * 46) * effort
+        window.strain(strain, direction: plan.direction)
+        let hook = window.moved(plan.hook), hand = ropeHands?.front ?? hook
+        ropeLength = hypot(hook.x - hand.x, hook.y - hand.y) * 0.997
+        ropeWork = RopeWork(hook: hook, length: ropeLength, tail: 115 * scaleFactor, grip: 1, holdsStill: hold)
+        guard index == heaves - 1, within > 0.34 else { return }
+
+        window.tearLoose(at: hook, towards: hand)
+        releaseTarget()
+        KickSounds.shared.crash(force: 0.35)
+        // The rope goes slack all at once, so the pet loses its balance backwards.
+        kickPhase = .stumbling
+        kickTime = 0
+        kickVelocity = CGVector(dx: -plan.direction * 165 * scaleFactor, dy: 0)
+        playIdleBreathing(blendInDuration: 0.5)
+    }
+
+    /// Takes a few steps back to find its balance, and drops the rope.
+    private func stumble(deltaTime: CGFloat, scaleFactor: CGFloat) {
+        guard let plan = pullPlan, let window = wreckage.last else { watch(on: nil); return }
+        kickVelocity.dx *= exp(-4.5 * deltaTime)
+        characterNode.position.x += kickVelocity.dx * deltaTime
+        clampCharacterWorldX()
+        let left = max(1 - kickTime / 0.5, 0)
+        wantedLean = -0.24 * left
+        wantedCrouch = 12 * left
+        if rope != nil {
+            ropeWork = RopeWork(hook: window.moved(plan.hook), length: ropeLength, tail: 115 * scaleFactor, grip: max(1 - kickTime / 0.16, 0), holdsStill: 1)
+            if kickTime > 0.16, let rope {
+                droppedRope?.rope.remove()
+                droppedRope = (rope, window, plan.hook, 1)
+                self.rope = nil
+                ropeWork = nil
+            }
+        }
+        if kickTime > 0.75 { watch(on: nil) }
+    }
+
+    private func updateDroppedRope(deltaTime: CGFloat, scaleFactor: CGFloat) {
+        guard var dropped = droppedRope else { return }
+        if dropped.window.isLeaving { dropped.opacity -= deltaTime / 0.5 }
+        guard dropped.opacity > 0 else {
+            dropped.rope.remove()
+            droppedRope = nil
+            return
+        }
+        dropped.rope.fade(dropped.opacity)
+        dropped.rope.update(
+            hands: nil, hookAt: dropped.window.moved(dropped.hook), length: nil, tailLength: 115 * scaleFactor, coilLeft: 0,
+            gravity: KickPlan.gravity(scale: scaleFactor), depth: 6, deltaTime: deltaTime
+        )
+        droppedRope = dropped
+    }
+
+    /// Puts the hands on the rope and draws it, once the pose for this frame is known.
+    private func handleRope(scaleFactor: CGFloat) {
+        guard var work = ropeWork, let arms, let plan = pullPlan, cachedClimbHands.count == 2, let hips = cachedHipsNode else {
+            ropeHands = nil
+            return
+        }
+        let left = cachedClimbHands[0], right = cachedClimbHands[1], down = simd_float3(0, -1, 0)
+        let still = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+        /// Moves the palm of a hand to `target`. The wrist is what the arm can move, so keep the distance to it.
+        func move(_ arm: Limb, _ palm: SCNNode, to target: simd_float3, share: CGFloat) {
+            let now = palm.presentation.simdWorldPosition, wrist = arm.endPosition
+            arm.reach(wrist + (target - now) * Float(share), turn: still, fold: down)
+        }
+        var hands: (front: simd_float3, back: simd_float3)
+        if let spin = work.spin {
+            let middle = hips.presentation.simdWorldPosition, reach = Float(scaleFactor), z = right.presentation.simdWorldPosition.z
+            let around = simd_float3(Float(cos(spin.angle)), Float(sin(spin.angle)), 0)
+            let target = simd_float3(middle.x + Float(plan.direction) * 27 * reach, middle.y + 12 * reach, z) - around * 5 * reach
+            move(arms.right, right, to: target, share: work.grip)
+            let palm = right.presentation.simdWorldPosition
+            hands = (palm, left.presentation.simdWorldPosition)
+            work.hook = CGPoint(x: CGFloat(palm.x) + cos(spin.angle) * spin.radius, y: CGFloat(palm.y) + sin(spin.angle) * spin.radius)
+            work.length = spin.radius
+        } else {
+            // The rope runs from the hook to the chest, and the hands stay on it wherever the arms want to go.
+            let chest = (bodyParts.last?.bone ?? hips).presentation.simdWorldPosition, unit = Float(scaleFactor)
+            let anchor = simd_float3(chest.x + Float(plan.direction) * 9 * unit, chest.y - 10 * unit, chest.z)
+            let along = simd_normalize(simd_float3(Float(work.hook.x), Float(work.hook.y), anchor.z) - anchor)
+            for (arm, palm, place) in [(arms.left, left, Float(43)), (arms.right, right, Float(24))] where work.grip > 0.01 {
+                let now = palm.presentation.simdWorldPosition
+                let own = min(max(simd_dot(now - anchor, along), 12 * unit), 48 * unit)
+                let spot = own + (place * unit - own) * Float(work.holdsStill)
+                var target = anchor + along * spot
+                target.z += (now.z - anchor.z) * 0.25
+                move(arm, palm, to: target, share: work.grip)
+            }
+            let l = left.presentation.simdWorldPosition, r = right.presentation.simdWorldPosition
+            // While the hook flies, the rope runs out of the hand that threw it.
+            hands = work.grip < 0.01 || simd_dot(r - anchor, along) > simd_dot(l - anchor, along) ? (r, l) : (l, r)
+        }
+        func flat(_ point: simd_float3) -> CGPoint { CGPoint(x: CGFloat(point.x), y: CGFloat(point.y)) }
+        ropeHands = (flat(hands.front), flat(hands.back))
+        ropeHook = work.hook
+        if rope == nil { rope = Rope(kit: kickEffects.ropeKit, scene: scene, hand: flat(hands.back), hookAt: work.hook, tailLength: work.tail, scale: scaleFactor) }
+        rope?.update(
+            hands: (flat(hands.front), flat(hands.back)), hookAt: work.hook, length: work.length, tailLength: work.tail, coilLeft: work.coil,
+            gravity: KickPlan.gravity(scale: scaleFactor), depth: CGFloat(hands.front.z), deltaTime: frameDelta
+        )
+    }
+
+    /// The window is loose, so it no longer depends on what the pet does.
+    private func releaseTarget() {
+        guard let window = targetWindow else { return }
+        wreckage.append(window)
+        targetWindow = nil
+    }
+
+    private var kickedWindowIDs: Set<Int> {
+        Set(wreckage.map(\.id) + [targetWindow?.id].compactMap { $0 })
+    }
+
+    /// The highest window top under the pet that is not hidden behind another window, or the floor.
+    private func surfaceBelowPet(excluding excludedIDs: Set<Int>) -> (y: CGFloat, window: MacPetWindow?) {
+        let x = CGFloat(characterNode.position.x), y = CGFloat(characterNode.position.y)
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let screen = activeScreenFrame
+        let left = CGFloat(activeDesktopIndex) * currentScreenSize.width
+        let order = (targetWindow ?? wreckage.last)?.window.windowsFrontToBack ?? []
+        var best: (y: CGFloat, window: MacPetWindow?) = (0, nil)
+        for window in visibleWindowsSnapshot() where window.pid != myPID && !excludedIDs.contains(window.id) && windowTopAllowsClimbing(window) {
+            let minX = windowWorldX(window), top = windowTopSceneY(window)
+            guard x >= minX, x <= minX + window.frame.w, top <= y + 6, top > best.y else { continue }
+            let landing = CGPoint(x: screen.minX + x - left, y: window.frame.y + 4)
+            let front = order.first { !excludedIDs.contains($0.id) && $0.frame.contains(landing) }
+            if front == nil || front?.id == window.id { best = (top, window) }
+        }
+        return best
+    }
+
+    #if DEBUG
+    private func soleOffset(from point: CGPoint) -> CGVector? {
+        let side = kickPlan?.clip.kicksWithRightFoot == false ? "Left" : "Right"
+        guard let ankle = characterNode.childNode(withName: "mixamorig_\(side)Foot", recursively: true)?.presentation.worldPosition,
+              let toe = characterNode.childNode(withName: "mixamorig_\(side)Toe_End", recursively: true)?.presentation.worldPosition else { return nil }
+        return CGVector(dx: (ankle.x + toe.x) / 2 - point.x, dy: (ankle.y + toe.y) / 2 - point.y)
+    }
+    #endif
+
     // MARK: - Dance Pack Animations
 
     /// Stops locomotion/support states so a scripted dance can run from the floor.
     private func resetStateForScriptedDanceAtGround() {
+        isObeyingSit = false
         if isWallSitting || isPlayingWallSitTransition {
             wallSitAnimation?.stop()
             characterNode.removeAction(forKey: "wallSitYOffset")
@@ -5560,7 +6596,7 @@ class PetController {
     /// and plays one dance sequence.
     func playDanceSequenceCenteredOnActiveDesktop(files: [String]) {
         guard !characterNode.isHidden else { return }
-        if isPetDropInProgress { return }
+        if isPetDropInProgress || isKicking { return }
 
         let screenWidth = currentScreenSize.width > 0 ? currentScreenSize.width : activeScreenFrame.width
         let spaceMinX = CGFloat(activeDesktopIndex) * screenWidth + 90.0

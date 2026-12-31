@@ -9,6 +9,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
 
+        #if DEBUG
+        if FilmStudio.runIfRequested() { return }
+        #endif
+
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let pet = PetController.shared
         pet.configure(with: screen.frame.size)
@@ -40,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+        PetController.shared.returnKickedWindow()
     }
 
     private func showOverlay(on screen: NSScreen) {

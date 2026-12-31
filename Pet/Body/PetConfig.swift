@@ -88,9 +88,13 @@ struct PetConfig {
     
     // MARK: - Asset Paths
     static let characterModel = "Assets.scnassets/character.dae"
-    static let diffuseTexture = "diffuse.png"
+    /// `diffuse.png` without the shadows painted between the legs, now that there is real light.
+    static let diffuseTexture = "diffuse-clean.png"
+    static let originalDiffuseTexture = "diffuse.png"
     static let specularTexture = "specular.png"
     static let normalTexture = "normal.png"
+    /// The opposite of `glossiness.png`.
+    static let roughnessTexture = "roughness.png"
     static let assetsDirectory = "Assets.scnassets"
     static let walkingAnimationFile = "running/normal-walking.dae"
     static let fastRunAnimationFile = "running/fast-run.dae"
@@ -115,6 +119,11 @@ struct PetConfig {
     static var climbingStartAnimationFile = "climbing/climbing-start-in-place.dae"
     static var climbingMidAnimationFile = "climbing/climbing-mid-in-place.dae"
     static var climbingEndAnimationFile = "climbing/climbing-end-in-place.dae"
+    static let rollAnimationFile = "kick/falling-to-roll.dae"
+    static let jumpLandingAnimationFile = "kick/jump-landing.dae"
+    static let reelInAnimationFile = "kick/pulling-rope.dae"
+    static let stompAnimationFile = "dance/Free Test Pack/jump.dae"
+    static let hookThrowAnimationFile = "dance/Free Test Pack/back flip to uppercut.dae"
     static var climbingRopeModel = "climbing/climbing-rope.dae"
     
     // Mouse Behavior Animation Files

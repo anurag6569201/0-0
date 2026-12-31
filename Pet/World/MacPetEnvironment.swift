@@ -57,6 +57,11 @@ final class MacPetEnvironment {
 
     private init() {}
 
+    #if DEBUG
+    /// Stands in for the real windows while filming without a screen.
+    nonisolated(unsafe) static var stageWindows: [MacPetWindow]?
+    #endif
+
     func getAllSpaces() -> [MacPetSpace] {
         spaces.getAllSpaces() ?? []
     }
@@ -78,10 +83,20 @@ final class MacPetEnvironment {
     }
 
     func getVisibleWindows() -> [MacPetWindow] {
+        #if DEBUG
+        if let stage = Self.stageWindows { return stage }
+        #endif
+        return visibleWindows()
+    }
+
+    private func visibleWindows() -> [MacPetWindow] {
         (spaces.getAllWindows() ?? []).filter { $0.isVisible && !$0.isMinimized && !$0.isHidden }
     }
 
     func getWindow(id: Int) -> MacPetWindow? {
-        spaces.getWindow(id: id)
+        #if DEBUG
+        if let stage = Self.stageWindows { return stage.first { $0.id == id } }
+        #endif
+        return spaces.getWindow(id: id)
     }
 }
