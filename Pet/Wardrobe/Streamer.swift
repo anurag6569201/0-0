@@ -84,7 +84,7 @@ final class Streamer {
                     var p = simd_float3(q.x, q.y, q.z)
                     // The back, and whatever is on it.
                     let bag = depth > 0 && abs(p.x) < 10 && p.y > 102 && p.y < 131
-                    let back: Float = bag ? -depth : p.y > 128 ? -2.6 : p.y > 104 ? -2.2 : -5.5
+                    let back: Float = bag ? -depth : p.y > 134 ? -9.9 : p.y > 128 ? -2.6 : p.y > 104 ? -2.2 : -5.5
                     if p.z > back, p.z < 7, abs(p.x) < 15, p.y > 60 {
                         p.z = back
                         points[i] = world(p)

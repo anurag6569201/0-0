@@ -13,7 +13,7 @@ struct WardrobeView: View {
                 LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(wardrobe.figure.outfits + [wardrobe.custom]) { outfit in card(outfit) }
                 }
-                if wardrobe.figure == .jackie { accessories }
+                if !wardrobe.figure.hasOwnBody { accessories }
                 if wardrobe.current.id == Wardrobe.customID { editor }
             }
             .padding(18)
@@ -76,7 +76,9 @@ struct WardrobeView: View {
     /// The pet in each outfit and with each accessory. The pictures show the character, so they are not in the repository either.
     private static func picture(_ name: String) -> NSImage? {
         if let known = pictures[name] { return known }
-        let picture = Figure.jackie.file("wardrobe/\(name).png").flatMap(NSImage.init(contentsOf:))
+        // Characters dressed up on Jackie's body have pictures of their own.
+        let folders = Wardrobe.shared.figure.hasOwnBody ? ["wardrobe"] : ["wardrobe/costume", "wardrobe"]
+        let picture = folders.lazy.compactMap { Figure.jackie.file("\($0)/\(name).png").flatMap(NSImage.init(contentsOf:)) }.first
         pictures[name] = picture
         return picture
     }
@@ -140,7 +142,7 @@ struct WardrobeView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Make it yours").font(.headline)
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 9) {
-                row(wardrobe.figure.id == "michelle" ? "Headphones" : wardrobe.figure.id == "ninja" ? "Mask" : "Hat", [.hat, .hatBadge])
+                row(headwearLabel, [.hat, .hatBadge])
                 row("Top", [.top, .badge], patterns: [.plain, .bands])
                 row("Sleeves", [.sleeves, .patch], patterns: [.plain, .sideStripe, .bands, .plaid, .denim])
                 row("Trousers", [.trousers, .cuffs], patterns: [.plain, .sideStripe, .plaid, .camouflage, .denim])
@@ -150,12 +152,22 @@ struct WardrobeView: View {
                 row("Shoes", [.shoes])
                 row("Hair", [.hair])
             }
-            if wardrobe.figure == .jackie { HStack(spacing: 16) {
+            if !wardrobe.figure.hasOwnBody { HStack(spacing: 16) {
                 Toggle("Goggles", isOn: wears([.goggles, .lenses], color: 0xBFBFBF))
                 Toggle("Pouch", isOn: wears([.pouch], color: 0xBA9C68))
                 Toggle("Long top", isOn: covers([.waist, .shoulders], like: .top))
                 Toggle("Leggings", isOn: covers([.shins], like: .socks))
             } }
+        }
+    }
+
+    private var headwearLabel: String {
+        switch wardrobe.figure.id {
+        case "michelle" where wardrobe.figure.hasOwnBody: "Headphones"
+        case "ninja": "Mask & Cowl"
+        case "kachujin": "Crown"
+        case "michelle", "aj", "copzombie": "Cap"
+        default: "Hat"
         }
     }
 
@@ -187,7 +199,7 @@ struct WardrobeView: View {
             edit(&cloth)
             outfit.cloths[garment] = cloth
         }
-        if wardrobe.figure != .jackie { wardrobe.custom = outfit; return }
+        if wardrobe.figure.hasOwnBody { wardrobe.custom = outfit; return }
         // What only covers the skin goes along with the garment it belongs to.
         for (cover, garment) in [(Garment.waist, Garment.top), (.shoulders, .top), (.shins, .socks)]
         where outfit.cloths[cover] != nil && garments.contains(garment) { outfit.cloths[cover] = outfit.cloths[garment] }

@@ -62,6 +62,10 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
         // Puts on one outfit after the other.
         "wardrobe": Scene(petX: 700, cursor: CGPoint(x: 700, y: 20), outfitEvery: 1.5, seconds: 13),
         "sit": Scene(petX: 700, cursor: CGPoint(x: 700, y: 20), does: { PetActions.goSit() }, seconds: 15),
+        "climb": Scene(
+            window: CGRect(x: 760, y: 40, width: 520, height: 420), petX: 560, cursor: CGPoint(x: 560, y: 20),
+            does: { _ = PetActions.climbAndPerchOnWindowAutonomously() }, seconds: 18
+        ),
         "gestures": Scene(petX: 700, cursor: CGPoint(x: 700, y: 20), gestures: [
             { PetActions.playArmStretch() }, { PetActions.playNeckStretch() }, { PetActions.playYawn() }, { PetActions.playLookAround() },
             { PetActions.playDoubleHandWave() }, { PetActions.playSurprise() }, { PetActions.playAngry() }, { PetActions.playPointing() },
@@ -86,7 +90,25 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
         func value(_ name: String) -> String? {
             arguments.firstIndex(of: name).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
         }
-        if let figure = Figure.all.first(where: { $0.id == value("--figure") }) { Wardrobe.shared.choose(figure) }
+        if let figure = Figure.all.first(where: { $0.id == value("--figure") }) { Wardrobe.shared.choose(figure, hurries: true) }
+        if let cardsDir = value("--make-wardrobe-cards") {
+            KickSounds.isSilent = true
+            let studio = FilmStudio(folder: URL(fileURLWithPath: cardsDir, isDirectory: true), scene: Scene(), picture: nil)
+            running = studio
+            Task {
+                await studio.renderWardrobeCards()
+                NSApp.terminate(nil)
+            }
+            return true
+        }
+        if arguments.contains("--solid") {
+            let figures = value("--figure").map { id in Figure.all.filter { $0.id == id } } ?? Figure.all
+            Task {
+                await SolidCheck.run(figures, table: value("--table"))
+                NSApp.terminate(nil)
+            }
+            return true
+        }
         if let count = value("--sweep").flatMap(Int.init) {
             KickSounds.isSilent = true
             let picture = value("--picture").flatMap { NSImage(contentsOfFile: $0)?.cgImage(forProposedRect: nil, context: nil, hints: nil) }
@@ -315,7 +337,7 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
                 frame = 0
                 scene.does?()
                 if let x = scene.goes { pet.stageCursor = CGPoint(x: x, y: 20) }
-                if let quartz, let picture { pet.kick(.prop(id: 1, frame: quartz, picture: picture, screen: size, onMove: { standIn?.isHidden = true })) }
+                if scene.does == nil, let quartz, let picture { pet.kick(.prop(id: 1, frame: quartz, picture: picture, screen: size, onMove: { standIn?.isHidden = true })) }
                 continue
             }
             if asked, let next = scene.thenGoes, frame == Int(next.after * rate) {
@@ -355,8 +377,101 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
         writing.wait()
         if let meter { print(meter.report()) }
         try? log.write(to: folder.appendingPathComponent("motion.csv"), atomically: true, encoding: .utf8)
-        print(ArmFitter.report)
         print(String(format: "FILM %d frames, sole missed by %.1f points", frame, pet.lastKickMiss ?? -1))
+    }
+
+    /// Renders crisp 4x-MSAA transparent face portraits and full-body outfit cards for every character.
+    private func renderWardrobeCards() async {
+        MacPetEnvironment.stageWindows = []
+        pet.stageCursor = CGPoint(x: 735, y: 315)
+        pet.configure(with: size)
+        pet.currentScreenFrame = CGRect(origin: .zero, size: size)
+        pet.activeDesktopIndex = 0
+        pet.characterNode.position = SCNVector3(700, 0, 0)
+
+        let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
+        renderer.scene = pet.scene
+        renderer.pointOfView = pet.makeCameraNode(for: 0, screenSize: size)
+        renderer.delegate = self
+        pet.scene.background.contents = NSColor.clear
+
+        var simTime = CACurrentMediaTime()
+        func advanceFrames(_ count: Int) async {
+            for i in 0..<count {
+                pet.stayAwake()
+                simTime += 1.0 / 60.0
+                renderer.update(atTime: simTime)
+                if i % 6 == 0 { try? await Task.sleep(for: .milliseconds(2)) }
+            }
+        }
+        func saveCropped(_ snapshot: NSImage, rect: CGRect, outSize: CGSize, to name: String) {
+            guard let cg = snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+            let scaleX = CGFloat(cg.width) / size.width, scaleY = CGFloat(cg.height) / size.height
+            let pxRect = CGRect(
+                x: (rect.minX * scaleX).rounded(),
+                y: ((size.height - rect.maxY) * scaleY).rounded(),
+                width: (rect.width * scaleX).rounded(),
+                height: (rect.height * scaleY).rounded()
+            ).intersection(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+            guard let cropped = cg.cropping(to: pxRect) else { return }
+            let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: Int(outSize.width), pixelsHigh: Int(outSize.height),
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            )
+            guard let rep else { return }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            NSGraphicsContext.current?.imageInterpolation = .high
+            NSImage(cgImage: cropped, size: outSize).draw(in: CGRect(origin: .zero, size: outSize))
+            NSGraphicsContext.restoreGraphicsState()
+            if let png = rep.representation(using: .png, properties: [:]) {
+                try? png.write(to: folder.appendingPathComponent(name))
+            }
+        }
+
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        await advanceFrames(45)
+
+        for figure in Figure.all {
+            Wardrobe.shared.choose(figure, hurries: true)
+            // A body of its own takes a moment to load.
+            for _ in 0..<200 where !Wardrobe.shared.isSettled {
+                try? await Task.sleep(for: .milliseconds(20))
+                await advanceFrames(1)
+            }
+            await advanceFrames(8)
+
+            for (idx, outfit) in figure.outfits.enumerated() {
+                Wardrobe.shared.wear(outfit, takesTime: false)
+                try? await Task.sleep(for: .milliseconds(70))
+                pet.stageCursor = CGPoint(x: 728, y: 300)
+                await advanceFrames(10)
+                let snap = renderer.snapshot(atTime: simTime, with: size, antialiasingMode: .multisampling4X)
+
+                // Framed by how tall they are. The numbers are Jackie's.
+                let head = CGFloat(pet.characterNode.childNode(withName: "mixamorig_Head", recursively: true)?.presentation.worldPosition.y ?? 238)
+                let tall = max(316, head + 84), wide = tall * 140 / 316
+                if idx == 0, figure != .jackie {
+                    // 200x200 close-up head & collar portrait matching face-jackie.png framing
+                    saveCropped(
+                        snap,
+                        rect: CGRect(x: 652, y: head - 34, width: 98, height: 98),
+                        outSize: CGSize(width: 200, height: 200),
+                        to: "face-\(figure.id).png"
+                    )
+                }
+                if figure != .jackie {
+                    saveCropped(
+                        snap,
+                        rect: CGRect(x: 702 - wide / 2, y: -4, width: wide, height: tall),
+                        outSize: CGSize(width: 150, height: 338),
+                        to: "\(figure.id)-\(outfit.id).png"
+                    )
+                }
+            }
+        }
+        print("WARDROBE CARDS rendered for \(Figure.all.count) characters into \(folder.path)")
     }
 
     func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {

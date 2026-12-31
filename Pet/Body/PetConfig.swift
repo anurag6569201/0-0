@@ -4,7 +4,12 @@ struct PetConfig {
     // MARK: - Character Settings
     /// Ch29 is ~80% as tall as Akai; 1.75 keeps similar on-screen size to the old 1.4 default.
     static let defaultCharacterScale: CGFloat = 1.75
-    static var characterScale = SCNVector3(1.75, 1.75, 1.75)
+    /// How big whoever is on stage is, next to the first character.
+    static var figureSize: CGFloat = 1
+    static var characterScale: SCNVector3 {
+        let scale = defaultCharacterScale * figureSize
+        return SCNVector3(scale, scale, scale)
+    }
     /// Full mesh height in model centimeters (Ch29).
     static let characterHeight: CGFloat = 160.0
     /// mixamorig_Neck bind Y in model centimeters (Ch29). Used if the joint is missing.
@@ -87,18 +92,18 @@ struct PetConfig {
     }
     
     // MARK: - Asset Paths
-    static let characterModel = "Assets.scnassets/character.dae"
+    nonisolated static let characterModel = "Assets.scnassets/character.dae"
     /// `diffuse.png` without the shadows painted between the legs, now that there is real light.
-    static let diffuseTexture = "diffuse-clean.png"
-    static let originalDiffuseTexture = "diffuse.png"
-    static let specularTexture = "specular.png"
+    nonisolated static let diffuseTexture = "diffuse-clean.png"
+    nonisolated static let originalDiffuseTexture = "diffuse.png"
+    nonisolated static let specularTexture = "specular.png"
     /// `normal.png` without the prints on the clothes, which not every outfit has.
-    static let normalTexture = "normal-clean.png"
+    nonisolated static let normalTexture = "normal-clean.png"
     /// The opposite of `glossiness.png`.
-    static let roughnessTexture = "roughness.png"
+    nonisolated static let roughnessTexture = "roughness.png"
     /// Which garment each part of the texture belongs to.
-    static let garmentMap = "garments.dat"
-    static let assetsDirectory = "Assets.scnassets"
+    nonisolated static let garmentMap = "garments.dat"
+    nonisolated static let assetsDirectory = "Assets.scnassets"
     static let walkingAnimationFile = "running/normal-walking.dae"
     static let fastRunAnimationFile = "running/fast-run.dae"
     static let slowRunAnimationFile = "running/slow-run.dae"

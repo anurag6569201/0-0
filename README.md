@@ -42,7 +42,9 @@ The kick needs two permissions in System Settings:
   things the pet can be told to do.
   `FootPlanter` keeps the feet where they are put down, and `PetLighting` lights the pet and its shadow.
 - `Pet/Characters`: the characters and their outfits, on one shared skeleton. `Tools/characters` prepares a
-  downloaded Mixamo character for it: `fit.py` first, then `garments.py`.
+  downloaded Mixamo character for it: `fit.py` first, then `garments.py`, then `solid.py`, which
+  measures how thick the body is so that `SolidBody` can keep arms and legs out of it. A character without a `body.dat`
+  is shown as a dressed-up version of the first one.
 - `Pet/Wardrobe`: the outfits, painting them on to the character's texture, and the wardrobe window.
   `Tools/garments/garments.py` makes the map of the garments from the character's own files.
 - `Pet/Kick`: planning the kick or the throw, breaking glass, window and rope physics, sounds, and

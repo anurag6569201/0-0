@@ -31,6 +31,7 @@ nonisolated enum Accessory: String, CaseIterable, Codable, Identifiable, Sendabl
 final class WornAccessory {
     let kind: Accessory
     private var nodes: [SCNNode] = []
+    private var morphers: [SCNMorpher] = []
     private var materials: [SCNMaterial] = []
     private let tinted: [SCNMaterial]
     private var streamers: [Streamer] = []
@@ -49,6 +50,15 @@ final class WornAccessory {
             parent.addChildNode(node)
             self.nodes.append(node)
             materials += node.geometry?.materials ?? []
+            if let baseGeo = node.geometry {
+                let targets = Figure.morphed.compactMap { BodySculpt.morphTarget(from: baseGeo, for: $0, macroOnly: true) }
+                if !targets.isEmpty, targets.count == Figure.morphed.count {
+                    let morpher = SCNMorpher()
+                    morpher.targets = targets
+                    node.morpher = morpher
+                    morphers.append(morpher)
+                }
+            }
         }
         for material in materials {
             material.shaderModifiers = [.surface: Self.appearing]
@@ -85,6 +95,16 @@ final class WornAccessory {
         let line = share >= 1 ? -100_000 : top - (top - feet) * eased
         for material in materials { material.setValue(Float(line), forKey: "line") }
         for node in nodes { node.isHidden = share <= 0 }
+    }
+
+    /// Adapts the accessory's 3D fit to the current character's morphed head and torso shape.
+    func setMorph(for figure: Figure) {
+        let activeIndex = figure.morphIndex
+        for morpher in morphers {
+            for idx in 0..<morpher.targets.count {
+                morpher.setWeight(activeIndex == idx ? 1.0 : 0.0, forTargetAt: idx)
+            }
+        }
     }
 
     /// Takes it off in one go, for when someone else comes on.

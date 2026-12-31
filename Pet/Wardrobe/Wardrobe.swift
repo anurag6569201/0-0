@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import SceneKit
 
-/// What the pet wears, and the change from one outfit to the next.
+/// What the pet wears, who the pet is, and the smooth transitions between outfits and characters.
 final class Wardrobe: ObservableObject {
     static let shared = Wardrobe()
 
@@ -13,113 +13,147 @@ final class Wardrobe: ObservableObject {
     @Published var custom: Outfit {
         didSet {
             guard custom != oldValue else { return }
-            // It also changes when someone else comes on.
             guard !isSwitching else { return }
             memory?.set(try? JSONEncoder().encode(custom), forKey: key("customOutfit"))
             wear(custom, takesTime: false)
         }
     }
 
-    /// What it has on over that, and the colours of all accessories that are not the usual ones.
+    /// Accessories worn over any character's outfit, and their custom colours.
     @Published private(set) var accessories: Set<Accessory>
     @Published private(set) var accessoryColors: [Accessory: UInt32]
 
     private var worn: [Accessory: WornAccessory] = [:]
+    private var costumes: [String: WornCostume] = [:]
+    private var characterMorpher: SCNMorpher?
     private var warmUpFrames = 0
     private var isSwitching = false
+    /// By character. Those without a body of their own share Jackie's.
     private var materials: [String: SCNMaterial] = [:]
-    /// The texture each character has on.
+    /// Latest painted texture per character.
     private var textures: [String: MTLTexture] = [:]
-    /// Who is on stage. Used on the renderer's side, a moment behind `figure`.
+    /// The texture shown at the moment.
+    private var activeTexture: MTLTexture?
+    /// Who is currently on stage on the renderer's side.
     private var onStage = Figure.jackie
-    /// Someone who is ready to come on, with their clothes.
-    private var arriving: (figure: Figure, texture: MTLTexture, hurries: Bool)?
+    /// Someone ready to come on stage with their painted outfit.
+    private var arriving: (figure: Figure, outfit: Outfit, texture: MTLTexture, hurries: Bool)?
     private var switchTime: CGFloat?
     private var painting: Task<Void, Never>?
-    private var wanted: (outfit: Outfit, takesTime: Bool)?
+    private var wanted: (figure: Figure, outfit: Outfit, rawOutfit: Outfit, takesTime: Bool)?
     /// Handed over to the renderer, which puts it on between two frames.
-    private var next: (figure: Figure, texture: MTLTexture, takesTime: Bool)?
-    /// Seconds since the change began. Nil when there is none.
+    private var next: (figure: Figure, outfit: Outfit, texture: MTLTexture, takesTime: Bool)?
+    /// Seconds since an outfit wipe began. Nil when idle.
     private var changeTime: CGFloat?
     private let changeDuration: CGFloat = 0.75
 
-    /// True while the pet changes, and just after.
+    /// True while the pet changes clothes, and just after.
     private(set) var isAdmiring = false
     private var admireTime: CGFloat = 0
 
-    /// Where the choice is kept. Test runs start in the original clothes and leave no trace.
+    /// Persistent storage (disabled during automated test/film runs).
     private let memory: UserDefaults?
 
     private init() {
         #if DEBUG
-        memory = CommandLine.arguments.contains { ["--film", "--wardrobe-picture", "--sweep", "--snapshots"].contains($0) } ? nil : .standard
+        memory = CommandLine.arguments.contains {
+            ["--film", "--wardrobe-picture", "--make-wardrobe-cards", "--sweep", "--snapshots"].contains($0)
+        } ? nil : .standard
         #else
         memory = .standard
         #endif
         let last = memory?.string(forKey: "figure")
         let figure = Figure.all.first { $0.id == last && $0.isInstalled } ?? .jackie
         self.figure = figure
+        self.onStage = figure
         let custom = Self.savedCustom(of: figure, in: memory)
         self.custom = custom
         accessories = Set((memory?.stringArray(forKey: "accessories") ?? []).compactMap(Accessory.init))
         let colors = memory?.dictionary(forKey: "accessoryColors") as? [String: Int] ?? [:]
-        accessoryColors = Dictionary(uniqueKeysWithValues: colors.compactMap { name, color in Accessory(rawValue: name).map { ($0, UInt32(color)) } })
+        accessoryColors = Dictionary(uniqueKeysWithValues: colors.compactMap { name, color in
+            Accessory(rawValue: name).map { ($0, UInt32(color)) }
+        })
         current = Self.savedOutfit(of: figure, custom: custom, in: memory)
     }
 
     /// Every character remembers its own clothes.
-    private static func key(_ name: String, _ figure: Figure) -> String { figure == .jackie ? name : "\(name).\(figure.id)" }
+    private static func key(_ name: String, _ figure: Figure) -> String {
+        figure == .jackie ? name : "\(name).\(figure.id)"
+    }
     private func key(_ name: String) -> String { Self.key(name, figure) }
 
     private static func savedOutfit(of figure: Figure, custom: Outfit, in memory: UserDefaults?) -> Outfit {
         let id = memory?.string(forKey: key("outfit", figure))
-        return id == custom.id ? custom : figure.outfits.first { $0.id == id } ?? .original
+        if id == custom.id { return custom }
+        return figure.outfits.first { $0.id == id } ?? figure.outfits[0]
     }
 
     private static func savedCustom(of figure: Figure, in memory: UserDefaults?) -> Outfit {
-        memory?.data(forKey: key("customOutfit", figure)).flatMap { try? JSONDecoder().decode(Outfit.self, from: $0) } ?? firstCustom(of: figure)
+        memory?.data(forKey: key("customOutfit", figure)).flatMap { try? JSONDecoder().decode(Outfit.self, from: $0) }
+            ?? firstCustom(of: figure)
     }
 
     static let customID = "custom"
     private static func firstCustom(of figure: Figure) -> Outfit {
-        var outfit = figure.outfits[2]
+        var outfit = figure.outfits[min(2, figure.outfits.count - 1)]
         outfit.id = customID
         outfit.name = "My Outfit"
         return outfit
     }
 
-    /// Gives a character's material what it takes to change clothes, and to come and go.
-    func attach(to material: SCNMaterial, of figure: Figure) {
-        materials[figure.id] = material
+    /// Attaches the cloth-wipe and grain-dissolve surface shader to a character's material.
+    func attach(to material: SCNMaterial, of owner: Figure = .jackie) {
+        materials[owner.id] = material
         material.shaderModifiers = [.surface: Self.changing]
         material.setValue(Float(-100_000), forKey: "line")
         material.setValue(Float(100_000), forKey: "ceiling")
         material.setValue(SCNMaterialProperty(contents: NSColor.white), forKey: "earlier")
-        guard figure == .jackie, self.figure == .jackie else { return }
-        if dressed(current) != .original, let texture = OutfitPainter.shared.paint(dressed(current), on: figure) {
+        guard owner == .jackie else { return }
+        if figure.hasOwnBody {
+            // Comes on as soon as the body is there. See `PetController`.
+            onStage = .jackie
+            return
+        }
+        onStage = figure
+        let initial = dressed(current, for: figure)
+        if figure != .jackie || initial != .original,
+           let texture = OutfitPainter.shared.paint(initial, on: figure) {
             putOn(texture, figure)
             earlier(of: figure)?.contents = texture
         } else {
-            // Everything a change needs is put to use once at the start, so the first one does not hold up a frame.
+            let startFigure = figure
+            let startOutfit = current
             Task {
-                let texture = await Task.detached(priority: .userInitiated) { OutfitPainter.shared.paint(.original, on: figure) }.value
-                guard let texture, textures[figure.id] == nil, next == nil else { return }
-                earlier(of: figure)?.contents = texture
-                next = (figure, texture, false)
+                let texture = await Task.detached(priority: .userInitiated) {
+                    OutfitPainter.shared.paint(.original, on: startFigure)
+                }.value
+                guard let texture, textures[startFigure.id] == nil, next == nil else { return }
+                earlier(of: startFigure)?.contents = texture
+                next = (startFigure, startOutfit, texture, false)
             }
         }
     }
 
-    private func earlier(of figure: Figure) -> SCNMaterialProperty? { materials[figure.id]?.value(forKey: "earlier") as? SCNMaterialProperty }
+    private func material(of figure: Figure) -> SCNMaterial? {
+        materials[figure.hasOwnBody ? figure.id : Figure.jackie.id]
+    }
+
+    private func earlier(of figure: Figure) -> SCNMaterialProperty? {
+        material(of: figure)?.value(forKey: "earlier") as? SCNMaterialProperty
+    }
 
     private func putOn(_ texture: MTLTexture, _ figure: Figure) {
         textures[figure.id] = texture
-        materials[figure.id]?.diffuse.contents = texture
+        activeTexture = texture
+        material(of: figure)?.diffuse.contents = texture
     }
 
-    // MARK: Characters
+    // MARK: - Characters
 
-    /// Has someone else come on.
+    /// True once whoever was chosen last is on stage.
+    var isSettled: Bool { onStage == figure && arriving == nil && switchTime == nil }
+
+    /// Switches to another character on the shared rig.
     func choose(_ figure: Figure, hurries: Bool = false) {
         guard figure != self.figure || hurries, figure.isInstalled else { return }
         if figure != self.figure {
@@ -130,28 +164,70 @@ final class Wardrobe: ObservableObject {
             isSwitching = false
             memory?.set(figure.id, forKey: "figure")
         }
+        let chosenOutfit = current
+        let paintedOutfit = dressed(chosenOutfit, for: figure)
+        if materials.isEmpty {
+            onStage = figure
+            return
+        }
         Task {
             guard await PetController.shared.prepare(figure), self.figure == figure else { return }
-            let outfit = dressed(current)
-            let texture = await Task.detached(priority: .userInitiated) { OutfitPainter.shared.paint(outfit, on: figure) }.value
-            // Someone may have been chosen after that.
-            if let texture, self.figure == figure { arriving = (figure, texture, hurries) }
+            let texture = await Task.detached(priority: .userInitiated) {
+                OutfitPainter.shared.paint(paintedOutfit, on: figure)
+            }.value
+            if let texture, self.figure == figure {
+                arriving = (figure, chosenOutfit, texture, hurries)
+            }
         }
     }
 
-    // MARK: Accessories
+    // MARK: - Accessories & Sculpted Character Costumes
 
-    /// Makes the accessories to measure. Call while the character still stands the way it was modelled.
+    /// Builds custom-fitted accessories, 3D body/face morph targets, and per-character costumes onto Jackie's mesh.
     func attachAccessories(to character: SCNNode) {
-        guard let maker = AccessoryMaker(character: character) else { return }
-        for kind in Accessory.allCases {
-            guard let accessory = maker.make(kind) else { continue }
-            accessory.setColor(color(of: kind))
-            accessory.isWorn = accessories.contains(kind) && figure == .jackie
-            accessory.warmUp(true)
-            worn[kind] = accessory
+        if let baseGeo = character.geometry {
+            let targets = Figure.morphed.compactMap { BodySculpt.morphTarget(from: baseGeo, for: $0, macroOnly: false) }
+            if !targets.isEmpty, targets.count == Figure.morphed.count {
+                let morpher = SCNMorpher()
+                morpher.targets = targets
+                character.morpher = morpher
+                characterMorpher = morpher
+            }
         }
+        if let maker = AccessoryMaker(character: character) {
+            for kind in Accessory.allCases {
+                guard let accessory = maker.make(kind) else { continue }
+                accessory.setColor(color(of: kind))
+                accessory.isWorn = accessories.contains(kind) && !figure.hasOwnBody
+                accessory.warmUp(true)
+                worn[kind] = accessory
+            }
+        }
+        if let costumeMaker = CostumeMaker(character: character) {
+            for candidate in Figure.all where !candidate.hasOwnBody {
+                guard let costume = costumeMaker.make(for: candidate) else { continue }
+                let initialOutfit = candidate == figure ? current : candidate.outfits[0]
+                costume.updateColors(for: initialOutfit)
+                let active = candidate == figure
+                costume.setVisible(active, accessories: accessories)
+                if !active { costume.warmUp(true) }
+                costumes[candidate.id] = costume
+            }
+        }
+        applyMorph(for: figure)
         warmUpFrames = 3
+    }
+
+    private func applyMorph(for target: Figure) {
+        let activeIndex = target.morphIndex
+        if let characterMorpher {
+            for idx in 0..<characterMorpher.targets.count {
+                characterMorpher.setWeight(activeIndex == idx ? 1.0 : 0.0, forTargetAt: idx)
+            }
+        }
+        for accessory in worn.values {
+            accessory.setMorph(for: target)
+        }
     }
 
     func color(of accessory: Accessory) -> UInt32 { accessoryColors[accessory] ?? accessory.usualColor }
@@ -165,14 +241,16 @@ final class Wardrobe: ObservableObject {
     func setWorn(_ isWorn: Bool, _ accessory: Accessory) {
         if isWorn { accessories.insert(accessory) } else { accessories.remove(accessory) }
         memory?.set(accessories.map(\.rawValue).sorted(), forKey: "accessories")
-        worn[accessory]?.isWorn = isWorn && figure == .jackie
+        worn[accessory]?.isWorn = isWorn && !figure.hasOwnBody
+        for costume in costumes.values { costume.updateAccessories(accessories) }
         // Nobody wears two pairs of glasses.
-        if accessory == .sunglasses { wear(current) }
+        if accessory == .sunglasses { wear(current, takesTime: false) }
     }
 
-    /// The outfit without what an accessory takes the place of.
-    private func dressed(_ outfit: Outfit) -> Outfit {
-        guard figure == .jackie, accessories.contains(.sunglasses) else { return outfit }
+    /// Removes base goggles/lenses whenever 3D sunglasses are worn.
+    private func dressed(_ outfit: Outfit, for figure: Figure) -> Outfit {
+        // The accessories are made to measure for Jackie's body.
+        guard !figure.hasOwnBody, accessories.contains(.sunglasses) else { return outfit }
         var outfit = outfit
         outfit.cloths[.goggles] = Cloth.none
         outfit.cloths[.lenses] = Cloth.none
@@ -182,18 +260,22 @@ final class Wardrobe: ObservableObject {
     func wear(_ outfit: Outfit, takesTime: Bool = true) {
         current = outfit
         memory?.set(outfit.id, forKey: key("outfit"))
-        wanted = (dressed(outfit), takesTime)
+        wanted = (figure, dressed(outfit, for: figure), outfit, takesTime)
         guard painting == nil else { return }
-        // Only ever the latest one, however fast someone drags a colour about.
         painting = Task {
             while let now = wanted {
                 wanted = nil
-                let figure = figure, needsOld = textures[figure.id] == nil
+                let targetFigure = now.figure
+                let needsOld = textures[targetFigure.id] == nil
+                let baseDefault = dressed(targetFigure.outfits[0], for: targetFigure)
                 let (old, new) = await Task.detached(priority: .userInitiated) {
-                    (needsOld ? OutfitPainter.shared.paint(.original, on: figure) : nil, OutfitPainter.shared.paint(now.outfit, on: figure))
+                    (
+                        needsOld ? OutfitPainter.shared.paint(baseDefault, on: targetFigure) : nil,
+                        OutfitPainter.shared.paint(now.outfit, on: targetFigure)
+                    )
                 }.value
-                if let old, textures[figure.id] == nil { textures[figure.id] = old }
-                if let new { next = (figure, new, now.takesTime) }
+                if let old, textures[targetFigure.id] == nil { textures[targetFigure.id] = old }
+                if let new { next = (targetFigure, now.rawOutfit, new, now.takesTime) }
             }
             painting = nil
         }
@@ -207,69 +289,98 @@ final class Wardrobe: ObservableObject {
     func advance(deltaTime: CGFloat, feet: CGFloat, head: CGFloat) {
         if warmUpFrames > 0 {
             warmUpFrames -= 1
-            if warmUpFrames == 0 { for accessory in worn.values { accessory.warmUp(false) } }
+            if warmUpFrames == 0 {
+                for accessory in worn.values { accessory.warmUp(false) }
+                for costume in costumes.values { costume.warmUp(false) }
+            }
         } else {
             for accessory in worn.values { accessory.advance(deltaTime: deltaTime, feet: feet, head: head) }
         }
         advanceSwitch(deltaTime: deltaTime, feet: feet, head: head)
-        // Clothes for someone who has not come on yet are put on straight away.
+
+        // Clothes painted for someone who has not arrived on stage yet wait with them.
         if let next, next.figure != onStage {
             self.next = nil
-            if arriving?.figure == next.figure { arriving?.texture = next.texture } else { putOn(next.texture, next.figure) }
+            if arriving?.figure == next.figure {
+                arriving?.texture = next.texture
+                arriving?.outfit = next.outfit
+            } else {
+                textures[next.figure.id] = next.texture
+                costumes[next.figure.id]?.updateColors(for: next.outfit)
+            }
         }
-        guard let material = materials[onStage.id] else { return }
-        if let next, changeTime == nil, switchTime == nil {
+        guard let material = material(of: onStage) else { return }
+        if let next, next.figure == onStage, changeTime == nil, switchTime == nil {
             self.next = nil
-            if next.takesTime, let shown = textures[onStage.id] {
+            if next.takesTime, let shown = activeTexture ?? textures[onStage.id] {
                 earlier(of: onStage)?.contents = shown
                 changeTime = 0
                 admireTime = 1.9
             }
             putOn(next.texture, onStage)
+            costumes[onStage.id]?.updateColors(for: next.outfit)
         }
         admireTime = max(admireTime - deltaTime, 0)
         isAdmiring = admireTime > 0
         guard var time = changeTime else { return }
         let share = min(time / changeDuration, 1), eased = share * share * (3 - 2 * share), edge = (head - feet) * 0.12
-        // The new clothes come down over the old ones.
         material.setValue(Float(share >= 1 ? -100_000 : head + edge - (head - feet + edge * 2) * eased), forKey: "line")
         time += deltaTime
         changeTime = share >= 1 ? nil : time
     }
 
-    /// Call once per frame when the body is in its final position.
+    /// Advances cloth physics for the scarf and any active character streamers (headband tails, martial sashes).
     func flow(scale: CGFloat, floor: CGFloat, deltaTime: CGFloat) {
-        worn[.scarf]?.flow(scale: scale, floor: floor, bag: accessories.contains(.backpack), deltaTime: deltaTime)
+        let hasBag = accessories.contains(.backpack)
+        worn[.scarf]?.flow(scale: scale, floor: floor, bag: hasBag, deltaTime: deltaTime)
+        costumes[onStage.id]?.flow(scale: scale, floor: floor, bag: hasBag, deltaTime: deltaTime)
     }
 
     private let leaving: CGFloat = 0.28, coming: CGFloat = 0.5
 
-    /// One goes from the head down, the other comes from the feet up.
+    /// Dissolves the outgoing character head-to-toe and materializes the incoming character toe-to-head.
     private func advanceSwitch(deltaTime: CGFloat, feet: CGFloat, head: CGFloat) {
-        if switchTime == nil, let arriving, changeTime == nil { switchTime = arriving.hurries ? leaving : 0 }
+        if switchTime == nil, let arriving, changeTime == nil {
+            switchTime = arriving.hurries ? (leaving + coming) : 0
+        }
         guard var time = switchTime else { return }
         time += deltaTime
         let height = head - feet
         if time < leaving {
             let share = time / leaving
-            materials[onStage.id]?.setValue(Float(head + height * 0.2 - height * 1.25 * share * share), forKey: "ceiling")
+            let ceiling = Float(head + height * 0.2 - height * 1.25 * share * share)
+            material(of: onStage)?.setValue(ceiling, forKey: "ceiling")
+            costumes[onStage.id]?.setCeiling(ceiling)
         } else {
             if let arriving {
                 self.arriving = nil
-                materials[onStage.id]?.setValue(Float(100_000), forKey: "ceiling")
+                material(of: onStage)?.setValue(Float(100_000), forKey: "ceiling")
+                costumes[onStage.id]?.setCeiling(100_000)
+                costumes[onStage.id]?.setVisible(false, accessories: accessories)
+                onStage = arriving.figure
+                applyMorph(for: onStage)
                 putOn(arriving.texture, arriving.figure)
                 earlier(of: arriving.figure)?.contents = arriving.texture
-                onStage = arriving.figure
+                costumes[onStage.id]?.updateColors(for: arriving.outfit)
+                costumes[onStage.id]?.setVisible(true, accessories: accessories)
                 PetController.shared.appear(as: onStage)
                 for (kind, accessory) in worn {
-                    accessory.isWorn = onStage == .jackie && accessories.contains(kind)
-                    if onStage != .jackie { accessory.vanish() }
+                    accessory.isWorn = !onStage.hasOwnBody && accessories.contains(kind)
+                    if onStage.hasOwnBody { accessory.vanish() }
                 }
             }
             let share = min((time - leaving) / coming, 1), eased = 1 - (1 - share) * (1 - share)
-            materials[onStage.id]?.setValue(Float(share >= 1 ? 100_000 : feet + height * 1.25 * eased), forKey: "ceiling")
+            let ceiling = Float(share >= 1 ? 100_000 : feet + height * 1.25 * eased)
+            material(of: onStage)?.setValue(ceiling, forKey: "ceiling")
+            costumes[onStage.id]?.setCeiling(ceiling)
         }
-        switchTime = time >= leaving + coming ? nil : time
+        if time >= leaving + coming {
+            material(of: onStage)?.setValue(Float(100_000), forKey: "ceiling")
+            costumes[onStage.id]?.setCeiling(100_000)
+            switchTime = nil
+        } else {
+            switchTime = time
+        }
     }
 
     private static let changing = """

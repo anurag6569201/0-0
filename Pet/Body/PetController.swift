@@ -28,7 +28,9 @@ class PetController {
     private var lighting: PetLighting?
     private var footPlanter: FootPlanter?
     private var cast: Cast?
+    private var solidBody: SolidBody?
     private var firstSoles: [(bone: SCNNode, localSolePoint: SCNVector3)] = []
+    private var wantedSize: CGFloat = 1
     private var gaze: Gaze?
     /// Something for the pet to look at, in world coordinates.
     private var gazeTarget: CGPoint?
@@ -909,37 +911,49 @@ class PetController {
 
     // MARK: Characters
 
-    /// Loads someone, if that has not been done yet. They stay out of sight.
+    /// Loads someone's body, if that has not been done yet. They stay out of sight.
     func prepare(_ figure: Figure) async -> Bool {
         guard let cast else { return false }
         if cast.has(figure) { return true }
-        guard let body = await Task.detached(priority: .userInitiated, operation: { FigureBody(figure) }).value, !cast.has(figure) else { return cast.has(figure) }
+        guard let body = await Task.detached(priority: .userInitiated, operation: { FigureBody(figure) }).value else { return false }
+        if cast.has(figure) { return true }
+        func image(_ name: String) -> NSImage? { figure.file(name).flatMap(NSImage.init(contentsOf:)) }
         let material = SCNMaterial()
-        applyMaterial(material, of: figure)
-        return cast.add(body, as: figure, material: material) != nil
+        material.lightingModel = .physicallyBased
+        material.diffuse.contents = image(figure.diffuseFile)
+        material.normal.contents = image("normal.png")
+        material.normal.intensity = 0.8
+        material.roughness.contents = image("roughness.png") ?? NSNumber(value: 0.74)
+        material.metalness.contents = NSNumber(value: 0)
+        material.blendMode = .replace
+        material.isDoubleSided = true
+        Wardrobe.shared.attach(to: material, of: figure)
+        return cast.add(body, as: figure, material: material)
     }
 
     /// Puts someone who is ready on stage. Call between two frames.
     func appear(as figure: Figure) {
         guard let cast else { return }
         cast.show(figure)
-        soleSamples = figure == .jackie ? firstSoles : firstSoles.map { sole in
-            (sole.bone, sole.bone.name.flatMap(cast.pointOnFloor) ?? sole.localSolePoint)
-        }
+        wantedSize = figure.size
+        if canChangeSize { PetConfig.figureSize = wantedSize }
+        soleSamples = firstSoles.map { ($0.bone, cast.pointOnFloor(below: $0.bone, of: figure) ?? $0.localSolePoint) }
         footPlanter = FootPlanter(body: characterVisualNode, soles: soleSamples)
+        solidBody = cast.solid(figure)
+        #if DEBUG
+        // To see what it does.
+        if CommandLine.arguments.contains("--ghost") { solidBody = nil }
+        #endif
     }
 
-    private func applyMaterial(_ material: SCNMaterial, of figure: Figure) {
-        func image(_ name: String) -> NSImage? { figure.file(name).flatMap(NSImage.init(contentsOf:)) }
-        material.lightingModel = .physicallyBased
-        material.diffuse.contents = image("diffuse.png")
-        material.normal.contents = image("normal.png")
-        material.normal.intensity = 0.8
-        material.roughness.contents = image("roughness.png")
-        material.metalness.contents = NSNumber(value: 0)
-        material.blendMode = .replace
-        material.isDoubleSided = true
-        Wardrobe.shared.attach(to: material, of: figure)
+    /// A kick or a climb is worked out for one size, so another size has to wait until it is over.
+    private var canChangeSize: Bool { !isKicking && !isClimbing && !isClimbingRope && !isJumping && !isFalling }
+
+    /// Grows or shrinks when that had to wait.
+    private func settleSize(deltaTime: CGFloat) {
+        guard PetConfig.figureSize != wantedSize, canChangeSize else { return }
+        let step = deltaTime * 0.5, rest = wantedSize - PetConfig.figureSize
+        PetConfig.figureSize = abs(rest) <= step ? wantedSize : PetConfig.figureSize + (rest < 0 ? -step : step)
     }
 
     /// The cursor, unless it is far away or behind the pet's back.
@@ -970,18 +984,21 @@ class PetController {
             stride: stepLength,
             isLiftingFeet: [.runningUp, .backingUp, .kicking, .followingThrough].contains(kickPhase) || isWalking || isRunning || isSlowRunning,
             keepsFeetApart: ![.kicking, .followingThrough, .twirling, .throwingHook, .landing].contains(kickPhase),
-            foldsLegs: cast.map { $0.current != .jackie } ?? false,
+            foldsLegs: Wardrobe.shared.figure.hasOwnBody,
             mark: kickReach, scale: scaleFactor, isGrounded: feetAreDown
         ), deltaTime: frameDelta)
-        cast?.arms?.apply(
-            scale: Float(scaleFactor), isHolding: ropeWork != nil || !handsAreFree || [.twirling, .throwingHook, .reelingIn, .pulling].contains(kickPhase), deltaTime: frameDelta
-        )
         handleRope(scaleFactor: scaleFactor)
         let wardrobe = Wardrobe.shared, feet = characterNode.position.y
         wardrobe.advance(deltaTime: frameDelta, feet: feet, head: feet + 186 * characterNode.scale.x)
         // Looks down at the new clothes.
         let clothes = wardrobe.isAdmiring && feetAreDown ? CGPoint(x: characterNode.position.x, y: feet + 40) : nil
         gaze?.apply(target: isKicking ? gazeTarget : clothes ?? (isIdleBreathing && feetAreDown ? cursorToWatch : nil), facing: characterNode.eulerAngles.y, deltaTime: frameDelta)
+        if abs(moved) > 90 { solidBody?.reset() }
+        solidBody?.apply(
+            scale: Float(scaleFactor),
+            isHolding: ropeWork != nil || !handsAreFree || [.twirling, .throwingHook, .reelingIn, .pulling].contains(kickPhase),
+            floor: feetAreDown ? Float(position.y) : nil, keepsFeet: kickReach != nil, deltaTime: frameDelta
+        )
         wardrobe.flow(scale: characterNode.scale.x, floor: feet, deltaTime: frameDelta)
         if let hips = cachedHipsNode?.presentation.worldPosition, hips.y.isFinite {
             hipsHeight = (hips.y - position.y) / scaleFactor
@@ -2195,6 +2212,7 @@ class PetController {
         }
 
         // Apply current scale with clamping
+        settleSize(deltaTime: frameDelta)
         let rawScale = max(0.05, PetConfig.characterScale.x)
         characterNode.scale = SCNVector3(rawScale, rawScale, rawScale)
 
@@ -3469,6 +3487,13 @@ class PetController {
         characterVisualNode.enumerateChildNodes { node, stop in
             guard node.skinner != nil else { return }
             Wardrobe.shared.attachAccessories(to: node)
+            cast = Cast(first: node)
+            solidBody = cast?.solid(.jackie)
+            if Wardrobe.shared.figure.hasOwnBody {
+                // Someone else was on last time.
+                node.isHidden = true
+                DispatchQueue.main.async { Wardrobe.shared.choose(Wardrobe.shared.figure, hurries: true) }
+            }
             stop.pointee = true
         }
         if let right = Limb(in: characterVisualNode, upper: "mixamorig_RightArm", lower: "mixamorig_RightForeArm", end: "mixamorig_RightHand"),
@@ -3483,16 +3508,8 @@ class PetController {
             let localSolePoint = bone.convertPosition(projected, from: characterVisualNode)
             soleSamples.append((bone: bone, localSolePoint: localSolePoint))
         }
-        footPlanter = FootPlanter(body: characterVisualNode, soles: soleSamples)
-        if let first = characterVisualNode.childNodes(passingTest: { node, _ in node.skinner != nil }).first {
-            cast = Cast(first: first)
-            if Wardrobe.shared.figure != .jackie {
-                // Someone else was on last time.
-                first.isHidden = true
-                DispatchQueue.main.async { Wardrobe.shared.choose(Wardrobe.shared.figure, hurries: true) }
-            }
-        }
         firstSoles = soleSamples
+        footPlanter = FootPlanter(body: characterVisualNode, soles: soleSamples)
         cachedClimbHands = ["mixamorig_LeftHandMiddle1", "mixamorig_RightHandMiddle1"].compactMap {
             characterVisualNode.childNode(withName: $0, recursively: true)
         }

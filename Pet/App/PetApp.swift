@@ -32,7 +32,7 @@ private struct PetMenu: View {
             ForEach(wardrobe.figure.outfits + [wardrobe.custom]) { outfit in
                 Toggle(outfit.name, isOn: Binding(get: { wardrobe.current.id == outfit.id }, set: { _ in wardrobe.wear(outfit) }))
             }
-            if wardrobe.figure == .jackie {
+            if !wardrobe.figure.hasOwnBody {
                 Divider()
                 ForEach(Accessory.allCases) { accessory in
                     Toggle(accessory.name, isOn: Binding(get: { wardrobe.accessories.contains(accessory) }, set: { wardrobe.setWorn($0, accessory) }))
