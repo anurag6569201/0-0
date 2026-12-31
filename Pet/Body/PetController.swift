@@ -933,7 +933,11 @@ class PetController {
             mark: kickReach, scale: scaleFactor, isGrounded: feetAreDown
         ), deltaTime: frameDelta)
         handleRope(scaleFactor: scaleFactor)
-        gaze?.apply(target: isKicking ? gazeTarget : isIdleBreathing && feetAreDown ? cursorToWatch : nil, facing: characterNode.eulerAngles.y, deltaTime: frameDelta)
+        let wardrobe = Wardrobe.shared, feet = characterNode.position.y
+        wardrobe.advance(deltaTime: frameDelta, feet: feet, head: feet + 162 * characterNode.scale.x)
+        // Looks down at the new clothes.
+        let clothes = wardrobe.isAdmiring && feetAreDown ? CGPoint(x: characterNode.position.x, y: feet + 40) : nil
+        gaze?.apply(target: isKicking ? gazeTarget : clothes ?? (isIdleBreathing && feetAreDown ? cursorToWatch : nil), facing: characterNode.eulerAngles.y, deltaTime: frameDelta)
         if let hips = cachedHipsNode?.presentation.worldPosition, hips.y.isFinite {
             hipsHeight = (hips.y - position.y) / scaleFactor
         }
@@ -3384,6 +3388,7 @@ class PetController {
         material.blendMode = .replace
         material.isDoubleSided = true
         material.writesToDepthBuffer = true
+        Wardrobe.shared.attach(to: material)
     }
 
     private func setupSceneContent() {
@@ -3416,6 +3421,11 @@ class PetController {
             characterVisualNode.childNode(withName: name, recursively: true).map { ($0, radius) }
         }
         gaze = Gaze(body: characterVisualNode)
+        characterVisualNode.enumerateChildNodes { node, stop in
+            guard node.skinner != nil else { return }
+            Wardrobe.shared.attachAccessories(to: node)
+            stop.pointee = true
+        }
         if let right = Limb(in: characterVisualNode, upper: "mixamorig_RightArm", lower: "mixamorig_RightForeArm", end: "mixamorig_RightHand"),
            let left = Limb(in: characterVisualNode, upper: "mixamorig_LeftArm", lower: "mixamorig_LeftForeArm", end: "mixamorig_LeftHand") {
             arms = (right, left)

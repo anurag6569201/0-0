@@ -20,6 +20,30 @@ enum DebugSnapshot {
             return
         }
 
+        if arguments.contains("--outfits") {
+            // Changes clothes all the time, to see whether that holds up any frames.
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                FrameLog.shared.isOn = true
+                try? await Task.sleep(for: .seconds(1))
+                for outfit in Outfit.all.dropFirst() + [.original] {
+                    FrameLog.shared.mark(outfit.id, at: CACurrentMediaTime())
+                    Wardrobe.shared.wear(outfit)
+                    try? await Task.sleep(for: .seconds(1.2))
+                }
+                for isWorn in [true, false] {
+                    for accessory in Accessory.allCases {
+                        FrameLog.shared.mark("\(accessory.name) \(isWorn ? "on" : "off")", at: CACurrentMediaTime())
+                        Wardrobe.shared.setWorn(isWorn, accessory)
+                        try? await Task.sleep(for: .seconds(1))
+                    }
+                }
+                print("TIMING \(FrameLog.shared.report())")
+                NSApp.terminate(nil)
+            }
+            return
+        }
+
         let steps: [(name: String, wait: Double, action: () -> Void)] = [
             ("1-launch", 3, {}),
             ("2-wave", 1.2, { PetActions.playOneHandWave() }),

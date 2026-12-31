@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import SwiftUI
 import SceneKit
 
 /// Development aid: films a move without showing anything on screen, at exactly 60 frames a second.
@@ -26,6 +27,8 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
         var goes: CGFloat?
         /// And where to some seconds later. Nil is wherever the pet is by then.
         var thenGoes: (after: Double, x: CGFloat?)?
+        /// Seconds between two outfits.
+        var outfitEvery: Double?
         /// How far the cursor moves to either side of where it was, and how many seconds it stays there.
         var wiggle: (reach: CGFloat, every: Double)?
         var wait = 2.2
@@ -52,6 +55,8 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
         // Small moves of the cursor from side to side: a little, and a little more.
         "fidget": Scene(petX: 700, cursor: CGPoint(x: 700, y: 20), wiggle: (55, 0.45), seconds: 6),
         "wiggle": Scene(petX: 700, cursor: CGPoint(x: 700, y: 20), wiggle: (130, 0.7), seconds: 6),
+        // Puts on one outfit after the other.
+        "wardrobe": Scene(petX: 700, cursor: CGPoint(x: 700, y: 20), outfitEvery: 1.5, seconds: 13),
         "halt": Scene(petX: 40, cursor: CGPoint(x: 40, y: 20), goes: 1440, thenGoes: (1.6, nil), seconds: 4),
     ]
 
@@ -80,7 +85,25 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
             }
             return true
         }
+        if let file = value("--wardrobe-picture") {
+            // What the wardrobe window looks like, with the page for making an outfit open.
+            Wardrobe.shared.wear(Wardrobe.shared.custom)
+            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 580, height: 1120), styleMask: [.titled], backing: .buffered, defer: false)
+            let view = NSHostingView(rootView: WardrobeView())
+            window.contentView = view
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                if let picture = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                    view.cacheDisplay(in: view.bounds, to: picture)
+                    try? picture.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: file))
+                }
+                NSApp.terminate(nil)
+            }
+            return true
+        }
         guard let folder = value("--film") else { return false }
+        for name in (value("--with") ?? "").split(separator: ",") { Accessory(rawValue: String(name)).map { Wardrobe.shared.setWorn(true, $0) } }
+        if let outfit = Outfit.all.first(where: { $0.id == value("--outfit") }) { Wardrobe.shared.wear(outfit, takesTime: false) }
         KickSounds.isSilent = true
         // Any other situation: --window x,y,width,height --from x --variation n, and with --towards x the pet is
         // on its way there when the kick begins, --after seconds later.
@@ -224,6 +247,16 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
         renderer.pointOfView = pet.makeCameraNode(for: 0, screenSize: size)
         renderer.delegate = self
         pet.scene.background.contents = NSColor.clear
+        // A camera close by that goes round the pet's upper body once every four seconds.
+        let orbit = CommandLine.arguments.contains("--orbit") ? SCNNode() : nil
+        if let orbit {
+            orbit.camera = SCNCamera()
+            orbit.camera?.usesOrthographicProjection = true
+            orbit.camera?.orthographicScale = 68
+            orbit.camera?.zFar = 2000
+            pet.scene.rootNode.addChildNode(orbit)
+            renderer.pointOfView = orbit
+        }
 
         // The real window, until the kick swaps it for its picture.
         let standIn = scene.window.flatMap { frame in
@@ -253,6 +286,11 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
             // Otherwise it would sit down out of boredom before the film begins.
             if !asked { pet.stayAwake() }
             let time = Double(frame) / rate
+            if let orbit {
+                let angle = CGFloat(time) / 4 * 2 * .pi, spot = pet.characterNode.position, height = 128 * pet.characterNode.scale.y
+                orbit.position = SCNVector3(spot.x + sin(angle) * 600, spot.y + height + 60, spot.z + cos(angle) * 600)
+                orbit.look(at: SCNVector3(spot.x, spot.y + height, spot.z))
+            }
             var image = NSImage()
             if let meter { meter.render(renderer, at: start + time, phase: asked ? pet.kickPhaseName : nil) } else {
                 image = renderer.snapshot(atTime: start + time, with: size, antialiasingMode: .multisampling4X)
@@ -268,6 +306,10 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
             }
             if asked, let next = scene.thenGoes, frame == Int(next.after * rate) {
                 pet.stageCursor = CGPoint(x: next.x ?? pet.characterNode.position.x, y: 20)
+            }
+            if let every = scene.outfitEvery, Int(time / every) != Int((time - 1 / rate) / every), Int(time / every) < Outfit.all.count {
+                Wardrobe.shared.wear(Outfit.all[Int(time / every)])
+                try? await Task.sleep(for: .milliseconds(300))
             }
             if asked, let wiggle = scene.wiggle {
                 // Moves over within a tenth of a second, like a hand does.

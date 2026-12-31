@@ -7,7 +7,7 @@ automation code came across.
 ## Run
 
 Open `Pet.xcodeproj` in Xcode and press Run. The pet appears on the main display and follows the
-pointer. Use the dancer icon in the menu bar to show, hide, kick, wave, dance, sit or climb.
+pointer. Use the dancer icon in the menu bar to show, hide, dress, kick, wave, dance, sit or climb.
 
 **Kick the Front Window** makes the pet run up and kick the front window. The window breaks like glass
 where the foot lands, crashes to the floor, lies there in pieces for eight seconds and drops into the
@@ -18,6 +18,10 @@ Everything uses real units: at the pet's size, 175 points are one metre. Gravity
 pet can raise its hips 0.9 m at most. When a window is too high for that, it throws a hook onto the
 window and hauls it down with both feet on the ground. When it stands on top of the window, it jumps
 and stamps it to pieces.
+
+**Outfit** in the menu changes the pet's clothes. **Open Wardrobe…** shows them all, and has a page to put
+your own outfit together: colours, patterns, goggles, pouch, a longer top and leggings. Headphones, sunglasses, a scarf and a backpack go on
+top of any outfit.
 
 The sounds are made by the app itself. Turn them off with **Sound** in the menu.
 
@@ -34,6 +38,8 @@ The kick needs two permissions in System Settings:
 - `Pet/Body`: the character, movement, climbing and animation mixing. `PetActions` is the list of
   things the pet can be told to do.
   `FootPlanter` keeps the feet where they are put down, and `PetLighting` lights the pet and its shadow.
+- `Pet/Wardrobe`: the outfits, painting them on to the character's texture, and the wardrobe window.
+  `Tools/garments/garments.py` makes the map of the garments from the character's own files.
 - `Pet/Kick`: planning the kick or the throw, breaking glass, window and rope physics, sounds, and
   moving other apps' windows.
 - `Pet/World`: reads the windows, displays and Spaces around the pet. It uses private macOS calls.

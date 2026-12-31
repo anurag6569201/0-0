@@ -92,9 +92,12 @@ struct PetConfig {
     static let diffuseTexture = "diffuse-clean.png"
     static let originalDiffuseTexture = "diffuse.png"
     static let specularTexture = "specular.png"
-    static let normalTexture = "normal.png"
+    /// `normal.png` without the prints on the clothes, which not every outfit has.
+    static let normalTexture = "normal-clean.png"
     /// The opposite of `glossiness.png`.
     static let roughnessTexture = "roughness.png"
+    /// Which garment each part of the texture belongs to.
+    static let garmentMap = "garments.dat"
     static let assetsDirectory = "Assets.scnassets"
     static let walkingAnimationFile = "running/normal-walking.dae"
     static let fastRunAnimationFile = "running/fast-run.dae"

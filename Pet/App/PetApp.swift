@@ -13,6 +13,7 @@ struct PetApp: App {
 
 private struct PetMenu: View {
     @AppStorage("playsSounds") private var playsSounds = true
+    @ObservedObject private var wardrobe = Wardrobe.shared
 
     var body: some View {
         Button("Show or Hide") { PetActions.summonPet() }
@@ -20,6 +21,19 @@ private struct PetMenu: View {
         Button("Kick the Front Window") { KickCommand.run() }
         if !KickCommand.canSeeWindows {
             Button("Show Real Window Contents…") { KickCommand.allowSeeingWindows() }
+        }
+        Divider()
+        Menu("Outfit") {
+            ForEach(Outfit.all + [wardrobe.custom]) { outfit in
+                Toggle(outfit.name, isOn: Binding(get: { wardrobe.current.id == outfit.id }, set: { _ in wardrobe.wear(outfit) }))
+            }
+            Divider()
+            ForEach(Accessory.allCases) { accessory in
+                Toggle(accessory.name, isOn: Binding(get: { wardrobe.accessories.contains(accessory) }, set: { wardrobe.setWorn($0, accessory) }))
+            }
+            Divider()
+            Button("Surprise Me") { wardrobe.surprise() }
+            Button("Open Wardrobe…") { WardrobeWindow.show() }
         }
         Divider()
         Button("Wave") { PetActions.playOneHandWave() }
