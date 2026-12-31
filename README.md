@@ -19,6 +19,9 @@ pet can raise its hips 0.9 m at most. When a window is too high for that, it thr
 window and hauls it down with both feet on the ground. When it stands on top of the window, it jumps
 and stamps it to pieces.
 
+**Character** in the menu changes who the pet is. They all share the same moves, and everyone has outfits of
+their own.
+
 **Outfit** in the menu changes the pet's clothes. **Open Wardrobe…** shows them all, and has a page to put
 your own outfit together: colours, patterns, goggles, pouch, a longer top and leggings. Headphones, sunglasses, a scarf and a backpack go on
 top of any outfit.
@@ -38,6 +41,8 @@ The kick needs two permissions in System Settings:
 - `Pet/Body`: the character, movement, climbing and animation mixing. `PetActions` is the list of
   things the pet can be told to do.
   `FootPlanter` keeps the feet where they are put down, and `PetLighting` lights the pet and its shadow.
+- `Pet/Characters`: the characters and their outfits, on one shared skeleton. `Tools/characters` prepares a
+  downloaded Mixamo character for it: `fit.py` first, then `garments.py`.
 - `Pet/Wardrobe`: the outfits, painting them on to the character's texture, and the wardrobe window.
   `Tools/garments/garments.py` makes the map of the garments from the character's own files.
 - `Pet/Kick`: planning the kick or the throw, breaking glass, window and rope physics, sounds, and

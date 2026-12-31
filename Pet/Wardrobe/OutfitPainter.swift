@@ -27,23 +27,21 @@ nonisolated final class OutfitPainter: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private var setup: Setup?
-    private var hasTried = false
+    /// The one in use and the one before it. Together they take about 60 MB each.
+    private var setups: [(id: String, setup: Setup)] = []
 
-    /// Loads everything. Takes a moment, so call it early and in the background.
-    @discardableResult
-    func prepare() -> Bool {
+    /// Loads everything. Takes a moment, so call it in the background.
+    private func prepare(_ figure: Figure) -> Setup? {
         lock.withLock {
-            if !hasTried {
-                hasTried = true
-                setup = Self.makeSetup()
-            }
-            return setup != nil
+            if let known = setups.first(where: { $0.id == figure.id }) { return known.setup }
+            guard let setup = Self.makeSetup(figure) else { return nil }
+            setups = Array(([(figure.id, setup)] + setups).prefix(2))
+            return setup
         }
     }
 
-    func paint(_ outfit: Outfit) -> MTLTexture? {
-        guard prepare(), let setup, let commands = setup.queue.makeCommandBuffer() else { return nil }
+    func paint(_ outfit: Outfit, on figure: Figure) -> MTLTexture? {
+        guard let setup = prepare(figure), let commands = setup.queue.makeCommandBuffer() else { return nil }
         let size = setup.original.width
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: size, height: size, mipmapped: true)
         descriptor.usage = [.shaderRead, .shaderWrite, .pixelFormatView]
@@ -64,6 +62,8 @@ nonisolated final class OutfitPainter: @unchecked Sendable {
         encoder.setTexture(setup.garments, index: 1)
         encoder.setTexture(setup.places, index: 2)
         encoder.setTexture(painted, index: 3)
+        var shoulder = figure.shoulder
+        encoder.setBytes(&shoulder, length: MemoryLayout<Float>.size, index: 1)
         encoder.setBytes(&paints, length: MemoryLayout<Paint>.stride * paints.count, index: 0)
         encoder.dispatchThreads(MTLSize(width: size, height: size, depth: 1), threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
         encoder.endEncoding()
@@ -81,20 +81,17 @@ nonisolated final class OutfitPainter: @unchecked Sendable {
 
     // MARK: Loading
 
-    private static func makeSetup() -> Setup? {
-        func file(_ name: String) -> URL? {
-            Bundle.main.resourceURL?.appendingPathComponent(PetConfig.assetsDirectory).appendingPathComponent(name)
-        }
+    private static func makeSetup(_ figure: Figure) -> Setup? {
         let size = 2048, half = size / 2
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
-              let packed = file(PetConfig.garmentMap).flatMap({ try? Data(contentsOf: $0) }),
+              let packed = figure.file(PetConfig.garmentMap).flatMap({ try? Data(contentsOf: $0) }),
               let map = try? (packed as NSData).decompressed(using: .zlib) as Data,
               map.count == size * size * 2 + half * half * 8,
-              let image = file(PetConfig.diffuseTexture).flatMap({ NSImage(contentsOf: $0) })?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let image = figure.file(figure.diffuseFile).flatMap({ NSImage(contentsOf: $0) })?.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let canvas = CGContext(
                 data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4, space: space,
-                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
               ),
               let library = try? device.makeLibrary(source: source, options: nil),
               let function = library.makeFunction(name: "dress"),
@@ -140,10 +137,11 @@ nonisolated final class OutfitPainter: @unchecked Sendable {
     kernel void dress(
         texture2d<float> original [[texture(0)]], texture2d<uint> garments [[texture(1)]],
         texture2d<float> places [[texture(2)]], texture2d<float, access::write> result [[texture(3)]],
-        constant Paint *paints [[buffer(0)]], uint2 at [[thread_position_in_grid]]
+        constant Paint *paints [[buffer(0)]], constant float &shoulder [[buffer(1)]], uint2 at [[thread_position_in_grid]]
     ) {
         constexpr sampler smooth(filter::linear, address::clamp_to_edge);
-        float4 before = float4(original.read(at).rgb, 1);
+        float4 before = original.read(at);
+        before.rgb /= max(before.a, 0.004);
         uint2 spot = garments.read(at).rg;
         constant Paint &paint = paints[min(spot.r, 25u)];
         if (paint.how.z < 0.5) { result.write(before, at); return; }
@@ -152,7 +150,7 @@ nonisolated final class OutfitPainter: @unchecked Sendable {
         float4 place = places.sample(smooth, (float2(at) + 0.5) / float2(original.get_width(), original.get_height())) * 300 - 100;
         float3 p = place.xyz, color = paint.color.rgb;
         float size = paint.how.y;
-        bool isArm = abs(p.x) > 16 && p.y > 105;
+        bool isArm = abs(p.x) > shoulder && p.y > 105;
         float along = isArm ? abs(p.x) : p.y, across = isArm ? p.z : p.x;
         switch (int(paint.how.x)) {
         case 1:
@@ -186,7 +184,7 @@ nonisolated final class OutfitPainter: @unchecked Sendable {
         default: break;
         }
         float shade = float(spot.g) / 150;
-        result.write(float4(clamp(color * shade, 0.0, 1.0), 1), at);
+        result.write(float4(clamp(color * shade, 0.0, 1.0), before.a), at);
     }
     """
 }

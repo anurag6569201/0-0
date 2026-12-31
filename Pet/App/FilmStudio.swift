@@ -27,6 +27,10 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
         var goes: CGFloat?
         /// And where to some seconds later. Nil is wherever the pet is by then.
         var thenGoes: (after: Double, x: CGFloat?)?
+        var showsEveryone = false
+        var does: (() -> Void)?
+        /// One after the other, three seconds each.
+        var gestures: [() -> Void] = []
         /// Seconds between two outfits.
         var outfitEvery: Double?
         /// How far the cursor moves to either side of where it was, and how many seconds it stays there.
@@ -57,6 +61,14 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
         "wiggle": Scene(petX: 700, cursor: CGPoint(x: 700, y: 20), wiggle: (130, 0.7), seconds: 6),
         // Puts on one outfit after the other.
         "wardrobe": Scene(petX: 700, cursor: CGPoint(x: 700, y: 20), outfitEvery: 1.5, seconds: 13),
+        "sit": Scene(petX: 700, cursor: CGPoint(x: 700, y: 20), does: { PetActions.goSit() }, seconds: 15),
+        "gestures": Scene(petX: 700, cursor: CGPoint(x: 700, y: 20), gestures: [
+            { PetActions.playArmStretch() }, { PetActions.playNeckStretch() }, { PetActions.playYawn() }, { PetActions.playLookAround() },
+            { PetActions.playDoubleHandWave() }, { PetActions.playSurprise() }, { PetActions.playAngry() }, { PetActions.playPointing() },
+            { PetActions.playTextingStyle1() }, { PetActions.playFreeTestPack() }
+        ], seconds: CommandLine.arguments.contains("--short") ? 24 : 30),
+        "portrait": Scene(petX: 700, cursor: CGPoint(x: 730, y: 320), seconds: 2),
+        "everyone": Scene(petX: 700, cursor: CGPoint(x: 700, y: 20), showsEveryone: true, seconds: 10),
         "halt": Scene(petX: 40, cursor: CGPoint(x: 40, y: 20), goes: 1440, thenGoes: (1.6, nil), seconds: 4),
     ]
 
@@ -74,6 +86,7 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
         func value(_ name: String) -> String? {
             arguments.firstIndex(of: name).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
         }
+        if let figure = Figure.all.first(where: { $0.id == value("--figure") }) { Wardrobe.shared.choose(figure) }
         if let count = value("--sweep").flatMap(Int.init) {
             KickSounds.isSilent = true
             let picture = value("--picture").flatMap { NSImage(contentsOfFile: $0)?.cgImage(forProposedRect: nil, context: nil, hints: nil) }
@@ -87,7 +100,7 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
         }
         if let file = value("--wardrobe-picture") {
             // What the wardrobe window looks like, with the page for making an outfit open.
-            Wardrobe.shared.wear(Wardrobe.shared.custom)
+            if value("--figure") == nil { Wardrobe.shared.wear(Wardrobe.shared.custom) }
             let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 580, height: 1120), styleMask: [.titled], backing: .buffered, defer: false)
             let view = NSHostingView(rootView: WardrobeView())
             window.contentView = view
@@ -103,7 +116,7 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
         }
         guard let folder = value("--film") else { return false }
         for name in (value("--with") ?? "").split(separator: ",") { Accessory(rawValue: String(name)).map { Wardrobe.shared.setWorn(true, $0) } }
-        if let outfit = Outfit.all.first(where: { $0.id == value("--outfit") }) { Wardrobe.shared.wear(outfit, takesTime: false) }
+        if let outfit = Wardrobe.shared.figure.outfits.first(where: { $0.id == value("--outfit") }) { Wardrobe.shared.wear(outfit, takesTime: false) }
         KickSounds.isSilent = true
         // Any other situation: --window x,y,width,height --from x --variation n, and with --towards x the pet is
         // on its way there when the kick begins, --after seconds later.
@@ -252,7 +265,7 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
         if let orbit {
             orbit.camera = SCNCamera()
             orbit.camera?.usesOrthographicProjection = true
-            orbit.camera?.orthographicScale = 68
+            orbit.camera?.orthographicScale = CommandLine.arguments.contains("--whole") ? 190 : 78
             orbit.camera?.zFar = 2000
             pet.scene.rootNode.addChildNode(orbit)
             renderer.pointOfView = orbit
@@ -287,7 +300,7 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
             if !asked { pet.stayAwake() }
             let time = Double(frame) / rate
             if let orbit {
-                let angle = CGFloat(time) / 4 * 2 * .pi, spot = pet.characterNode.position, height = 128 * pet.characterNode.scale.y
+                let angle = CGFloat(time) / 4 * 2 * .pi, spot = pet.characterNode.position, height = (CommandLine.arguments.contains("--whole") ? 92 : 142) * pet.characterNode.scale.y
                 orbit.position = SCNVector3(spot.x + sin(angle) * 600, spot.y + height + 60, spot.z + cos(angle) * 600)
                 orbit.look(at: SCNVector3(spot.x, spot.y + height, spot.z))
             }
@@ -300,12 +313,18 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
                 log = String(log.prefix(while: { $0 != "\n" })) + "\n"
                 start += time
                 frame = 0
+                scene.does?()
                 if let x = scene.goes { pet.stageCursor = CGPoint(x: x, y: 20) }
                 if let quartz, let picture { pet.kick(.prop(id: 1, frame: quartz, picture: picture, screen: size, onMove: { standIn?.isHidden = true })) }
                 continue
             }
             if asked, let next = scene.thenGoes, frame == Int(next.after * rate) {
                 pet.stageCursor = CGPoint(x: next.x ?? pet.characterNode.position.x, y: 20)
+            }
+            if asked, frame % Int(rate * 3) == 0, scene.gestures.indices.contains(frame / Int(rate * 3)) { scene.gestures[frame / Int(rate * 3)]() }
+            if scene.showsEveryone, asked, frame % Int(rate * 1.5) == Int(rate * 0.5), frame / Int(rate * 1.5) < Figure.all.count {
+                Wardrobe.shared.choose(Figure.all[(frame / Int(rate * 1.5) + 1) % Figure.all.count])
+                try? await Task.sleep(for: .milliseconds(900))
             }
             if let every = scene.outfitEvery, Int(time / every) != Int((time - 1 / rate) / every), Int(time / every) < Outfit.all.count {
                 Wardrobe.shared.wear(Outfit.all[Int(time / every)])
@@ -336,6 +355,7 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
         writing.wait()
         if let meter { print(meter.report()) }
         try? log.write(to: folder.appendingPathComponent("motion.csv"), atomically: true, encoding: .utf8)
+        print(ArmFitter.report)
         print(String(format: "FILM %d frames, sole missed by %.1f points", frame, pet.lastKickMiss ?? -1))
     }
 

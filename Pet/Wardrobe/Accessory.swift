@@ -33,6 +33,9 @@ final class WornAccessory {
     private var nodes: [SCNNode] = []
     private var materials: [SCNMaterial] = []
     private let tinted: [SCNMaterial]
+    private var streamers: [Streamer] = []
+    /// The upper back, and what takes it from where it is to the pose the character was modelled in.
+    private var back: (bone: SCNNode, rest: simd_float4x4)?
     /// From 0, not there, to 1.
     private var share: CGFloat = 0
     var isWorn = false
@@ -53,6 +56,20 @@ final class WornAccessory {
         }
     }
 
+    fileprivate func attach(_ streamers: [Streamer], to bone: SCNNode, rest: SCNMatrix4) {
+        self.streamers = streamers
+        back = (bone, simd_float4x4(rest))
+    }
+
+    /// Call once per frame when the body is in its final position. `bag` is true when there is a backpack on.
+    func flow(scale: CGFloat, floor: CGFloat, bag: Bool, deltaTime: CGFloat) {
+        guard share > 0, let back else { return }
+        let body = back.bone.presentation.simdWorldTransform * back.rest
+        for streamer in streamers {
+            streamer.advance(body: body, scale: Float(scale), floor: Float(floor), depth: bag ? 14 : 0, deltaTime: Float(deltaTime))
+        }
+    }
+
     func setColor(_ hex: UInt32) {
         for material in tinted {
             material.diffuse.contents = NSColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
@@ -68,6 +85,12 @@ final class WornAccessory {
         let line = share >= 1 ? -100_000 : top - (top - feet) * eased
         for material in materials { material.setValue(Float(line), forKey: "line") }
         for node in nodes { node.isHidden = share <= 0 }
+    }
+
+    /// Takes it off in one go, for when someone else comes on.
+    func vanish() {
+        share = 0
+        for node in nodes { node.isHidden = true }
     }
 
     /// Draws everything once, too small a part to be seen, so that putting it on later does not hold up a frame.
@@ -297,14 +320,34 @@ final class AccessoryMaker {
             solid.add(ring)
             corners += Array(repeating: collar, count: ring.points.count)
         }
-        for (side, length) in [(Float(1), Float(20)), (-0.35, 14)] {
+        for (side, length) in [(Float(1), Float(15))] {
             let start = simd_float3(3.4 * side, 130.6, 10.2)
             let points = [start] + (1...5).map { simd_float3(start.x + side * 0.35 * Float($0), 130 - length * Float($0) / 5, 12 + 1.2 * Float(min($0, 3))) }
             let end = laid(points, steps: 30, width: { 3.4 + $0 * 1.0 }, thickness: 0.85, gap: side > 0 ? 0.35 : 0.15)
             corners += end.solid.points.indices.map { end.corners[min($0 / 12, end.corners.count - 1)] }
             solid.add(end.solid)
         }
-        return WornAccessory(kind: .scarf, nodes: [soft(solid, wool) { corners[$0] }].compactMap(\.self), tinted: [wool])
+        var nodes = [soft(solid, wool) { corners[$0] }].compactMap(\.self)
+        // Two loose ends down the back.
+        guard let stage = root(of: home), let index = skinner.bones.firstIndex(where: { $0.name == "mixamorig_Spine2" }),
+              let rest = skinner.boneInverseBindTransforms?[index].scnMatrix4Value else { return nil }
+        let streamers = [
+            Streamer(root: simd_float3(2.6, 130.4, -2.9), length: 40, phase: 0), Streamer(root: simd_float3(-1.6, 131, -3.1), length: 32, phase: 2)
+        ]
+        for streamer in streamers {
+            let (cloth, joints) = streamer.cloth(width: { 3.6 + $0 * 2.2 }, thickness: 0.6, material: wool)
+            for joint in joints { stage.addChildNode(joint) }
+            nodes.append((cloth, stage))
+        }
+        let scarf = WornAccessory(kind: .scarf, nodes: nodes, tinted: [wool])
+        scarf.attach(streamers, to: skinner.bones[index], rest: rest)
+        return scarf
+    }
+
+    private func root(of node: SCNNode) -> SCNNode? {
+        var top = node
+        while let parent = top.parent { top = parent }
+        return top
     }
 
     private func backpack() -> WornAccessory? {

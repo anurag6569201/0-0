@@ -8,10 +8,12 @@ struct WardrobeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                if Figure.all.contains(where: { $0 != .jackie && $0.isInstalled }) { characters }
+                Text("Outfits").font(.headline)
                 LazyVGrid(columns: columns, spacing: 10) {
-                    ForEach(Outfit.all + [wardrobe.custom]) { outfit in card(outfit) }
+                    ForEach(wardrobe.figure.outfits + [wardrobe.custom]) { outfit in card(outfit) }
                 }
-                accessories
+                if wardrobe.figure == .jackie { accessories }
                 if wardrobe.current.id == Wardrobe.customID { editor }
             }
             .padding(18)
@@ -19,12 +21,40 @@ struct WardrobeView: View {
         .frame(minWidth: 440, minHeight: 420)
     }
 
+    private var characters: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Character").font(.headline)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 82), spacing: 10)], spacing: 10) {
+                ForEach(Figure.all.filter(\.isInstalled)) { figure in
+                    let isOn = wardrobe.figure == figure
+                    Button { wardrobe.choose(figure) } label: {
+                        VStack(spacing: 6) {
+                            if let picture = Self.picture("face-\(figure.id)") {
+                                Image(nsImage: picture).resizable().scaledToFit().frame(height: 76).clipShape(RoundedRectangle(cornerRadius: 8))
+                            } else {
+                                Image(systemName: "figure.stand").font(.system(size: 34)).frame(height: 76)
+                            }
+                            Text(figure.name).font(.callout)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(.primary.opacity(isOn ? 0.1 : 0.04)))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(isOn ? Color.accentColor : .clear, lineWidth: 2))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isOn ? .isSelected : [])
+                }
+            }
+        }
+    }
+
     private func card(_ outfit: Outfit) -> some View {
         let isWorn = wardrobe.current.id == outfit.id
         return Button { wardrobe.wear(outfit) } label: {
             VStack(spacing: 8) {
                 Group {
-                    if let picture = Self.pictures[outfit.id] {
+                    if let picture = Self.picture(wardrobe.figure == .jackie ? outfit.id : "\(wardrobe.figure.id)-\(outfit.id)") {
                         Image(nsImage: picture).resizable().scaledToFit()
                     } else {
                         colors(of: outfit)
@@ -44,14 +74,17 @@ struct WardrobeView: View {
     }
 
     /// The pet in each outfit and with each accessory. The pictures show the character, so they are not in the repository either.
-    private static let pictures: [String: NSImage] = (Outfit.all.map(\.id) + Accessory.allCases.map(\.id)).reduce(into: [:]) { pictures, id in
-        let folder = Bundle.main.resourceURL?.appendingPathComponent(PetConfig.assetsDirectory).appendingPathComponent("wardrobe")
-        pictures[id] = folder.flatMap { NSImage(contentsOf: $0.appendingPathComponent("\(id).png")) }
+    private static func picture(_ name: String) -> NSImage? {
+        if let known = pictures[name] { return known }
+        let picture = Figure.jackie.file("wardrobe/\(name).png").flatMap(NSImage.init(contentsOf:))
+        pictures[name] = picture
+        return picture
     }
+    private static var pictures: [String: NSImage] = [:]
 
     private func colors(of outfit: Outfit) -> some View {
         VStack(spacing: 2) {
-            ForEach(Array(Self.preview.enumerated()), id: \.offset) { _, part in
+            ForEach(Array(Self.preview.filter { wardrobe.figure == .jackie || outfit.cloths[$0.garment] != nil }.enumerated()), id: \.offset) { _, part in
                 Rectangle().fill(Color(hex: outfit.cloths[part.garment]?.color ?? part.original)).frame(height: part.height)
             }
         }
@@ -75,7 +108,7 @@ struct WardrobeView: View {
                         Button { wardrobe.setWorn(!isWorn, accessory) } label: {
                             VStack(spacing: 7) {
                                 Group {
-                                    if let picture = Self.pictures[accessory.id] {
+                                    if let picture = Self.picture(accessory.id) {
                                         Image(nsImage: picture).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 8))
                                     } else {
                                         Image(systemName: accessory.symbol).font(.system(size: 26))
@@ -107,7 +140,7 @@ struct WardrobeView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Make it yours").font(.headline)
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 9) {
-                row("Hat", [.hat, .hatBadge])
+                row(wardrobe.figure.id == "michelle" ? "Headphones" : wardrobe.figure.id == "ninja" ? "Mask" : "Hat", [.hat, .hatBadge])
                 row("Top", [.top, .badge], patterns: [.plain, .bands])
                 row("Sleeves", [.sleeves, .patch], patterns: [.plain, .sideStripe, .bands, .plaid, .denim])
                 row("Trousers", [.trousers, .cuffs], patterns: [.plain, .sideStripe, .plaid, .camouflage, .denim])
@@ -117,18 +150,19 @@ struct WardrobeView: View {
                 row("Shoes", [.shoes])
                 row("Hair", [.hair])
             }
-            HStack(spacing: 16) {
+            if wardrobe.figure == .jackie { HStack(spacing: 16) {
                 Toggle("Goggles", isOn: wears([.goggles, .lenses], color: 0xBFBFBF))
                 Toggle("Pouch", isOn: wears([.pouch], color: 0xBA9C68))
                 Toggle("Long top", isOn: covers([.waist, .shoulders], like: .top))
                 Toggle("Leggings", isOn: covers([.shins], like: .socks))
-            }
+            } }
         }
     }
 
+    @ViewBuilder
     private func row(_ name: String, _ garments: [Garment], patterns: [Cloth.Pattern] = []) -> some View {
         let first = garments[0], cloth = wardrobe.custom.cloths[first]
-        return GridRow {
+        if wardrobe.figure.garments.contains(first) { GridRow {
             Text(name)
             ColorPicker("\(name) colour", selection: color(garments, \.color), supportsOpacity: false).labelsHidden()
             if patterns.isEmpty {
@@ -143,7 +177,7 @@ struct WardrobeView: View {
             if let cloth, cloth.pattern != .plain {
                 ColorPicker("\(name) second colour", selection: color(garments, \.second), supportsOpacity: false).labelsHidden()
             }
-        }
+        } }
     }
 
     private func change(_ garments: [Garment], _ edit: (inout Cloth) -> Void) {
@@ -153,6 +187,7 @@ struct WardrobeView: View {
             edit(&cloth)
             outfit.cloths[garment] = cloth
         }
+        if wardrobe.figure != .jackie { wardrobe.custom = outfit; return }
         // What only covers the skin goes along with the garment it belongs to.
         for (cover, garment) in [(Garment.waist, Garment.top), (.shoulders, .top), (.shins, .socks)]
         where outfit.cloths[cover] != nil && garments.contains(garment) { outfit.cloths[cover] = outfit.cloths[garment] }

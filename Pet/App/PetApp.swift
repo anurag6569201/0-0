@@ -23,13 +23,20 @@ private struct PetMenu: View {
             Button("Show Real Window Contents…") { KickCommand.allowSeeingWindows() }
         }
         Divider()
+        Menu("Character") {
+            ForEach(Figure.all.filter(\.isInstalled)) { figure in
+                Toggle(figure.name, isOn: Binding(get: { wardrobe.figure == figure }, set: { _ in wardrobe.choose(figure) }))
+            }
+        }
         Menu("Outfit") {
-            ForEach(Outfit.all + [wardrobe.custom]) { outfit in
+            ForEach(wardrobe.figure.outfits + [wardrobe.custom]) { outfit in
                 Toggle(outfit.name, isOn: Binding(get: { wardrobe.current.id == outfit.id }, set: { _ in wardrobe.wear(outfit) }))
             }
-            Divider()
-            ForEach(Accessory.allCases) { accessory in
-                Toggle(accessory.name, isOn: Binding(get: { wardrobe.accessories.contains(accessory) }, set: { wardrobe.setWorn($0, accessory) }))
+            if wardrobe.figure == .jackie {
+                Divider()
+                ForEach(Accessory.allCases) { accessory in
+                    Toggle(accessory.name, isOn: Binding(get: { wardrobe.accessories.contains(accessory) }, set: { wardrobe.setWorn($0, accessory) }))
+                }
             }
             Divider()
             Button("Surprise Me") { wardrobe.surprise() }

@@ -31,6 +31,11 @@ enum DebugSnapshot {
                     Wardrobe.shared.wear(outfit)
                     try? await Task.sleep(for: .seconds(1.2))
                 }
+                for figure in Figure.all.dropFirst().filter(\.isInstalled) + [.jackie] {
+                    FrameLog.shared.mark(figure.id, at: CACurrentMediaTime())
+                    Wardrobe.shared.choose(figure)
+                    try? await Task.sleep(for: .seconds(1.8))
+                }
                 for isWorn in [true, false] {
                     for accessory in Accessory.allCases {
                         FrameLog.shared.mark("\(accessory.name) \(isWorn ? "on" : "off")", at: CACurrentMediaTime())

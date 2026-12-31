@@ -27,6 +27,8 @@ class PetController {
     // What the body does on top of the animation
     private var lighting: PetLighting?
     private var footPlanter: FootPlanter?
+    private var cast: Cast?
+    private var firstSoles: [(bone: SCNNode, localSolePoint: SCNVector3)] = []
     private var gaze: Gaze?
     /// Something for the pet to look at, in world coordinates.
     private var gazeTarget: CGPoint?
@@ -46,6 +48,8 @@ class PetController {
     private var isUnderWay = false
     /// Height of the hips above the pet's position while it is in the air, in centimetres.
     private var airborneHips: CGFloat?
+    /// False while the pet climbs or sits on a wall.
+    private var handsAreFree = true
     private var hipsHeight: CGFloat = 90
     /// The knees go on giving way during a jump, so that part must not be counted twice.
     private var hipsWithoutSink: CGFloat { hipsHeight + min(max(bodySink.value, 0), 34) }
@@ -875,6 +879,7 @@ class PetController {
             smoothedVisualOffset = SCNVector3(targetOffset.x + offsetLeft.x, targetOffset.y + offsetLeft.y, targetOffset.z + offsetLeft.z)
             targetOffset = smoothedVisualOffset
         }
+        handsAreFree = followsAnimation
         if !followsAnimation {
             // Take hold of a wall or a rope gradually.
             if isTrackingBody { holdTime = 0 }
@@ -900,6 +905,41 @@ class PetController {
         )
         characterVisualNode.eulerAngles.x = bodyLean.value
         settleBody(feetAreDown: feetAreDown, scaleFactor: scaleFactor)
+    }
+
+    // MARK: Characters
+
+    /// Loads someone, if that has not been done yet. They stay out of sight.
+    func prepare(_ figure: Figure) async -> Bool {
+        guard let cast else { return false }
+        if cast.has(figure) { return true }
+        guard let body = await Task.detached(priority: .userInitiated, operation: { FigureBody(figure) }).value, !cast.has(figure) else { return cast.has(figure) }
+        let material = SCNMaterial()
+        applyMaterial(material, of: figure)
+        return cast.add(body, as: figure, material: material) != nil
+    }
+
+    /// Puts someone who is ready on stage. Call between two frames.
+    func appear(as figure: Figure) {
+        guard let cast else { return }
+        cast.show(figure)
+        soleSamples = figure == .jackie ? firstSoles : firstSoles.map { sole in
+            (sole.bone, sole.bone.name.flatMap(cast.pointOnFloor) ?? sole.localSolePoint)
+        }
+        footPlanter = FootPlanter(body: characterVisualNode, soles: soleSamples)
+    }
+
+    private func applyMaterial(_ material: SCNMaterial, of figure: Figure) {
+        func image(_ name: String) -> NSImage? { figure.file(name).flatMap(NSImage.init(contentsOf:)) }
+        material.lightingModel = .physicallyBased
+        material.diffuse.contents = image("diffuse.png")
+        material.normal.contents = image("normal.png")
+        material.normal.intensity = 0.8
+        material.roughness.contents = image("roughness.png")
+        material.metalness.contents = NSNumber(value: 0)
+        material.blendMode = .replace
+        material.isDoubleSided = true
+        Wardrobe.shared.attach(to: material, of: figure)
     }
 
     /// The cursor, unless it is far away or behind the pet's back.
@@ -930,14 +970,19 @@ class PetController {
             stride: stepLength,
             isLiftingFeet: [.runningUp, .backingUp, .kicking, .followingThrough].contains(kickPhase) || isWalking || isRunning || isSlowRunning,
             keepsFeetApart: ![.kicking, .followingThrough, .twirling, .throwingHook, .landing].contains(kickPhase),
+            foldsLegs: cast.map { $0.current != .jackie } ?? false,
             mark: kickReach, scale: scaleFactor, isGrounded: feetAreDown
         ), deltaTime: frameDelta)
+        cast?.arms?.apply(
+            scale: Float(scaleFactor), isHolding: ropeWork != nil || !handsAreFree || [.twirling, .throwingHook, .reelingIn, .pulling].contains(kickPhase), deltaTime: frameDelta
+        )
         handleRope(scaleFactor: scaleFactor)
         let wardrobe = Wardrobe.shared, feet = characterNode.position.y
-        wardrobe.advance(deltaTime: frameDelta, feet: feet, head: feet + 162 * characterNode.scale.x)
+        wardrobe.advance(deltaTime: frameDelta, feet: feet, head: feet + 186 * characterNode.scale.x)
         // Looks down at the new clothes.
         let clothes = wardrobe.isAdmiring && feetAreDown ? CGPoint(x: characterNode.position.x, y: feet + 40) : nil
         gaze?.apply(target: isKicking ? gazeTarget : clothes ?? (isIdleBreathing && feetAreDown ? cursorToWatch : nil), facing: characterNode.eulerAngles.y, deltaTime: frameDelta)
+        wardrobe.flow(scale: characterNode.scale.x, floor: feet, deltaTime: frameDelta)
         if let hips = cachedHipsNode?.presentation.worldPosition, hips.y.isFinite {
             hipsHeight = (hips.y - position.y) / scaleFactor
         }
@@ -3388,7 +3433,7 @@ class PetController {
         material.blendMode = .replace
         material.isDoubleSided = true
         material.writesToDepthBuffer = true
-        Wardrobe.shared.attach(to: material)
+        Wardrobe.shared.attach(to: material, of: .jackie)
     }
 
     private func setupSceneContent() {
@@ -3439,6 +3484,15 @@ class PetController {
             soleSamples.append((bone: bone, localSolePoint: localSolePoint))
         }
         footPlanter = FootPlanter(body: characterVisualNode, soles: soleSamples)
+        if let first = characterVisualNode.childNodes(passingTest: { node, _ in node.skinner != nil }).first {
+            cast = Cast(first: first)
+            if Wardrobe.shared.figure != .jackie {
+                // Someone else was on last time.
+                first.isHidden = true
+                DispatchQueue.main.async { Wardrobe.shared.choose(Wardrobe.shared.figure, hurries: true) }
+            }
+        }
+        firstSoles = soleSamples
         cachedClimbHands = ["mixamorig_LeftHandMiddle1", "mixamorig_RightHandMiddle1"].compactMap {
             characterVisualNode.childNode(withName: $0, recursively: true)
         }

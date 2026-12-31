@@ -82,6 +82,9 @@ final class FootPlanter {
         var isLiftingFeet = false
         /// Keeps the legs from crossing.
         var keepsFeetApart = true
+        /// Bends the knees in the air when the feet would go below the surface. The jumps are worked out for the
+        /// first character, and longer legs reach the ground sooner.
+        var foldsLegs = false
         /// Where the sole of a kicking foot has to be, and how much of the way there it is, from 0 to 1.
         var mark: (point: CGPoint, isRightFoot: Bool, share: CGFloat)?
         /// Points per model centimetre.
@@ -95,7 +98,7 @@ final class FootPlanter {
         // The legs have to be ready the moment the feet touch the ground, but let go gently.
         if situation.isGrounded { strength = Spring(value: 1) } else { strength.settle(on: 0, stiffness: 26, deltaTime: deltaTime) }
         stride.settle(on: situation.stride, stiffness: 18, deltaTime: deltaTime)
-        guard strength.value > 0.01 || situation.mark != nil || feet.contains(where: { simd_length($0.aim) > 0.1 }), deltaTime > 0 else {
+        guard strength.value > 0.01 || situation.foldsLegs || situation.mark != nil || feet.contains(where: { simd_length($0.aim) > 0.1 }), deltaTime > 0 else {
             feet.forEach { $0.release(.zero, turn: 0); $0.lastBall = nil }
             return
         }
@@ -162,7 +165,8 @@ final class FootPlanter {
             // Never let a sole sink into the floor, and pick a foot up to move it while standing.
             let clearance = foot.hold == nil && !situation.isLiftingFeet ? min(simd_length(movement) * 0.018, 4.5 * cm) : 0
             let rise = max(clearance - sole, 0) + lift
-            let change = simd_float3(shortened.x + offset.x, lowered + rise, shortened.y + offset.y) * share + foot.aim
+            var change = simd_float3(shortened.x + offset.x, lowered + rise, shortened.y + offset.y) * share + foot.aim
+            if situation.foldsLegs, !situation.isGrounded { change.y = max(change.y, lowered - sole) }
             guard simd_length(change) > 0.02 || abs(turn) > 0.002 else { continue }
             foot.leg.reach(
                 ankle + change, turn: simd_quatf(angle: turn * share, axis: simd_float3(0, 1, 0)),
