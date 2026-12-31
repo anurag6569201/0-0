@@ -6,8 +6,9 @@ automation code came across.
 
 ## Run
 
-Open `Pet.xcodeproj` in Xcode and press Run. The pet appears on the main display and follows the
-pointer. Use the dancer icon in the menu bar to show, hide, dress, kick, wave, dance, sit or climb.
+The character and animation assets are not included in this repository. The app builds without them but shows no character; see [Character files](#character-files).
+
+Open Pet.xcodeproj in Xcode and press Run. With the assets in place, the pet appears on the main display and follows the pointer. Use the dancer icon in the menu bar to show, hide, dress, kick, wave, dance, sit or climb.
 
 **Kick the Front Window** makes the pet run up and kick the front window. The window breaks like glass
 where the foot lands, crashes to the floor, lies there in pieces for eight seconds and drops into the
