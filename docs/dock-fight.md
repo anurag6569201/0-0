@@ -44,11 +44,10 @@ Both hands have a set of their own. Alone, both sets and any controller are your
 1. Each side has a character, an outfit, **five apps** from the Dock and one [Mac power](powers.md#mac-powers). Outfits
    from the wardrobe's own page can be worn too.
 2. **The reveal:** both line-ups are shown, and each side **takes one app away** from the other.
-3. Before every round each side [draws a weapon](draw-and-use.md).
-4. One to three rounds to win, each ending in a knockout or when time is up.
-5. **The replay** shows the last blow again, slowly. Save it as a clip, wide, square or tall, with or without sound.
+3. One to three rounds to win, each ending in a knockout or when time is up.
+4. **The replay** shows the last blow again, slowly. Save it as a clip, wide, square or tall, with or without sound.
 
-Bans, drawing and apps can each be turned off.
+Bans and apps can each be turned off.
 
 ## How a fight works
 
@@ -76,7 +75,7 @@ the other types it in.
 
 - Only buttons travel. Both Macs work out the same fight, and compare it once a second.
 - The code is also the key, so nobody else on the network can join or listen.
-- Your friend sees your fighter, your five apps and what you draw. Nothing else leaves your Mac.
+- Your friend sees your fighter, and your five apps. Nothing else leaves your Mac.
 - Up to about a sixth of a second of delay the fight runs at full speed. Above that it slows down.
 
 ## Ghosts

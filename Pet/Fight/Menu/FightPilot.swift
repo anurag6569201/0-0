@@ -18,7 +18,6 @@ final class FightPilot {
     private let began = CACurrentMediaTime()
     private var held: [Buttons] = [[], []]
     private var problems = 0
-    private var clicks = 100
 
     init(_ what: String, into folder: URL) {
         (self.what, self.folder) = (what, folder)
@@ -108,21 +107,6 @@ final class FightPilot {
         held[set] = buttons
     }
 
-    /// Draws with the mouse. The points are centimetres on the stage.
-    private func draw(_ points: [CGPoint]) async {
-        guard let panel = game.panel else { return }
-        let scale = CGFloat(FightGame.scale(for: panel.frame.size))
-        func send(_ kind: NSEvent.EventType, _ point: CGPoint) {
-            let place = CGPoint(x: panel.frame.width / 2 + point.x * scale, y: FightScene.floor + point.y * scale)
-            guard let event = NSEvent.mouseEvent(with: kind, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil, eventNumber: clicks, clickCount: 1, pressure: kind == .leftMouseUp ? 0 : 1) else { return }
-            panel.sendEvent(event)
-        }
-        clicks += 1
-        send(.leftMouseDown, points[0])
-        for point in points.dropFirst() { send(.leftMouseDragged, point); await rest(0.012) }
-        send(.leftMouseUp, points.last!)
-    }
-
     /// Asks the system which window a click would go to at a point of the stage, without clicking.
     private func isHit(_ window: NSWindow?, at point: CGPoint) async -> Bool {
         guard let window, let panel = game.panel else { return false }
@@ -132,11 +116,6 @@ final class FightPilot {
         // The system hears about it a moment later.
         await rest(0.06)
         return NSWindow.windowNumber(at: place, belowWindowWithWindowNumber: 0) == window.windowNumber
-    }
-
-    /// A stick with a heavy end.
-    private func club(at x: CGFloat) -> [CGPoint] {
-        (0...20).map { CGPoint(x: x + CGFloat($0) * 0.4, y: 45 + CGFloat($0) * 4) } + (0...30).map { let a = CGFloat($0) / 30 * 2 * .pi; return CGPoint(x: x + 8 + sin(a) * 13, y: 138 - cos(a) * 11) }
     }
 
     /// Fights with the keys until something happens.
@@ -229,22 +208,13 @@ final class FightPilot {
     }
 
     /// From pressing Fight until the round begins.
-    private func getReady(hasReveal: Bool, draws: Int = 1, picture: Bool = false) async {
+    private func getReady(hasReveal: Bool, picture: Bool = false) async {
         if hasReveal {
             await wait("reveal") { game.step == .reveal }
             await rest(0.7)
             if picture { await shoot("2-reveal") }
             let theirs = game.corners[1].apps[1]
             await press("\(theirs.name) · \(theirs.power.name)")
-        }
-        for who in 0..<draws {
-            guard await wait("drawing by \(who + 1)", upTo: 12, until: { game.step == .drawing(who) }) else { return }
-            await rest(0.5)
-            if who == 0 { expect(await isHit(game.panel, at: CGPoint(x: -150, y: 60)), "a click next to the fighter goes to the drawing and not to what is behind it") }
-            await draw(club(at: who == 0 ? -150 : 120))
-            await rest(0.15)
-            if picture, who == 0 { await shoot("3-drawing") }
-            await press("Done")
         }
         await wait("fighting") { game.step == .fighting }
     }
@@ -259,7 +229,6 @@ final class FightPilot {
         if let match = game.session?.state {
             let slots = match.fighters.map { $0.loadout.slots.count }
             expect(slots == [4, 4], "each side has lost one app: \(slots)")
-            expect(match.fighters[0].tool != nil || match.arena.things.contains { if case .drawing = $0.kind { true } else { false } }, "the drawing is there")
         }
         await wait("the bell") { if case .fighting = game.session?.state.phase { true } else { false } }
         let takes = (await isHit(game.overlay?.window, at: CGPoint(x: 0, y: 60)), await isHit(game.panel, at: CGPoint(x: 0, y: 60)))
@@ -313,11 +282,11 @@ final class FightPilot {
         await rest(0.1)
         await press("\(game.corners[0].apps[0].name) · \(game.corners[0].apps[0].power.name)")
         for round in 1...3 {
-            await getReady(hasReveal: false, draws: 2)
+            await getReady(hasReveal: false)
             expect(game.session?.state.round == round, "round \(round)")
             // Weaker, so that the rounds are short.
             game.session?.change { for i in 0..<2 { $0.fighters[i].health = 40 } }
-            await fight([Brain(.hard, seed: UInt64(round)), Brain(.hard, seed: UInt64(round + 7))], upTo: 40) { game.step != .fighting }
+            await fight([Brain(.hard, seed: UInt64(round)), Brain(.hard, seed: UInt64(round + 7))], upTo: 40) { game.step != .fighting || game.session?.state.round != round }
             if case .over = game.step { break }
         }
         guard await wait("result", until: { if case .over = game.step { true } else { false } }) else { return }
@@ -330,8 +299,6 @@ final class FightPilot {
 
     private func arcade() async {
         await press("Arcade")
-        await press("Draw a weapon")
-        expect(!game.setup.hasDrawing, "no drawing")
         await press("Fight")
         var seen: [String] = []
         for stage in 0..<6 {
@@ -444,7 +411,6 @@ final class FightPilot {
         expect(habits.isReady, "learned from \(habits.fights) fights")
         await rest(0.3)
         game.setup.hasBans = false
-        game.setup.hasDrawing = false
         await rest(0.5)
         await shoot("lobby")
         await press("Fight")
@@ -469,17 +435,9 @@ final class FightPilot {
             let side = game.side, theirs = game.corners[1 - side].apps[match]
             if match == 1 { await shoot("2-reveal") }
             await press("\(theirs.name) · \(theirs.power.name)")
+            guard await wait("both are ready", upTo: 15, until: { game.step == .fighting }) else { return }
             // A draw makes it one round longer.
-            for round in 1...6 {
-                guard await wait("drawing, round \(round)", upTo: 15, until: { game.step == .drawing(side) }) else { return }
-                await rest(what == "host" ? 0.4 : 1.1)
-                if round != 2 { await draw(club(at: side == 0 ? -150 : 120)); await rest(0.1); await press("Done") } else { await press("No Weapon") }
-                await wait("both are ready", upTo: 15) { game.step == .fighting }
-                await fight([Brain(.hard, seed: UInt64(round * 10 + side))], upTo: 60) { game.step != .fighting }
-                if let state = game.session?.state { say("after round \(round): wins \(state.wins), health \(state.fighters.map(\.health))") }
-                if match == 1, round == 1 { await shoot("3-between") }
-                if case .over = game.step { break }
-            }
+            await fight([Brain(.hard, seed: UInt64(match * 10 + side))], upTo: 110) { if case .over = game.step { true } else { game.step == .lobby } }
             guard await wait("result", until: { if case .over = game.step { true } else { false } }) else { say("\(game.problem ?? "no problem")"); return }
             let state = game.session?.state, checks = game.session?.checks.sorted { $0.key < $1.key }.suffix(2).map { "\($0.key):\(String($0.value, radix: 16))" }.joined(separator: " ") ?? ""
             say("RESULT \(match): \(game.step), wins \(state?.wins ?? []), checks \(checks)")

@@ -230,35 +230,11 @@ nonisolated extension Match {
         fighters[o].fall(velocity: simd_float3(0, 60, -push * 1.2), hitAt: fighters[o].outside(fighters[o].body.place(.spine2)), blow: simd_float3(0, 60, -160), tone: tone, fading: tone + 0.06)
     }
 
-    /// Hands somebody what they have drawn: it drops to the floor next to them.
-    mutating func give(_ drawing: Drawing, to i: Int) {
-        guard drawing.isUsable else { return }
-        let line = drawing.samples, (shape, spot) = Drawing.shape(of: line), lowest = line.map(\.y).min() ?? 0, middle = line.map(\.y).reduce(0, +) / Float(line.count)
-        var thing = Thing(
-            id: arena.newID(), kind: .drawing(owner: i, line: line, isPiece: false), shape: shape,
-            place: drawing.isOnStage ? simd_float3(min(max(spot.x, x(of: i) - 130), x(of: i) + 130), spot.y, 12) : simd_float3(x(of: i) + fighters[i].facing * 34, middle - lowest + 70, 12),
-            strength: shape.reach > 120 ? 3 : 4
-        )
-        thing.release(velocity: .zero, spin: simd_float3(0, 0, -0.4 * fighters[i].facing))
-        // What is left over from earlier rounds stays, as long as there is still room to walk.
-        if arena.things.count > 7, let old = arena.things.firstIndex(where: { $0.holder == nil }) { arena.things.remove(at: old) }
-        arena.things.append(thing)
-    }
-
-    /// Breaks a thing for good. A drawn one snaps in two where it bends the most, and both halves can be used again.
+    /// Breaks a thing for good.
     mutating func shatter(_ id: Int) {
         guard let n = arena.things.firstIndex(where: { $0.id == id }) else { return }
         let thing = arena.things.remove(at: n)
         for i in 0..<2 where fighters[i].tool?.id == id { fighters[i].letGo() }
-        if case .drawing(let owner, let line, false) = thing.kind, line.count >= 10 {
-            let cut = line.count / 2, whole = Drawing.shape(of: line).middle
-            for (part, side) in [(Array(line[...cut]), Float(-1)), (Array(line[cut...]), 1)] {
-                let (shape, middle) = Drawing.shape(of: part), off = middle - whole
-                var piece = Thing(id: arena.newID(), kind: .drawing(owner: owner, line: part, isPiece: true), shape: shape, place: thing.point(simd_float3(off.x, off.y, 0)), turn: thing.turn, strength: 2)
-                piece.release(velocity: thing.velocity.limited(to: 220) * 0.4 + simd_float3(side * 50, 130, 20), spin: simd_float3(1, 0.6, side * 5))
-                arena.things.append(piece)
-            }
-        }
         tell(.breaks(thing), at: .zero, by: 0, on: thing.place)
     }
 

@@ -36,12 +36,12 @@ nonisolated struct Duel: Sendable {
         for tick in 0..<Self.delay { mine[tick] = []; theirs[tick] = [] }
     }
 
-    /// The round has to be called, once both are ready.
+    /// The first round has to be called, once both are ready.
     var isWaiting: Bool { sure.phase == .waiting }
 
-    mutating func begin(_ drawings: [Drawing?]) {
+    mutating func begin() {
         guard isWaiting else { return }
-        sure.begin(drawings)
+        sure.begin()
         now = sure
         tick = sureTick
     }

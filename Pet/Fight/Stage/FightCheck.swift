@@ -20,7 +20,7 @@ nonisolated enum FightCheck {
         var parts: [(name: String, run: @Sendable () async -> [Line])] = [
             ("reach", { await reach(everyone) }), ("motion", { await motion(everyone) }), ("look", { await look(everyone) }), ("falls", { await RoomyThread.result { falls(everyone) } }), ("flights", { await flights(everyone) }), ("floor", { await floor(everyone) }), ("joints", { await joints(everyone) }), ("solid", { await solid(everyone) }), ("sides", { await sides(everyone) }), ("balance", { await balance(everyone, games: games) }), ("ladder", { await ladder(everyone) }),
             ("bosses", { await bosses(everyone, games: games * 2) }), ("same", { await RoomyThread.result { same(everyone) } }), ("duel", { await RoomyThread.result { duel(everyone) } }),
-            ("ghost", { await RoomyThread.result { ghost(everyone) } }), ("powers", { await RoomyThread.result { powers(everyone) } }), ("drawings", { await RoomyThread.result { drawings(everyone) } }),
+            ("ghost", { await RoomyThread.result { ghost(everyone) } }), ("powers", { await RoomyThread.result { powers(everyone) } }),
             ("training", { await RoomyThread.result { training(everyone) } }),
         ]
         // While something is being tuned, `--part look,balance` runs only those.
@@ -449,16 +449,15 @@ nonisolated enum FightCheck {
 
     // MARK: Fair
 
-    /// Everybody against everybody, on both sides, with apps and drawn weapons, played by the computer.
+    /// Everybody against everybody, on both sides, with apps, played by the computer.
     private static func balance(_ everyone: [FighterKit], games: Int) async -> [Line] {
         struct Tally: Sendable { var wins = [0, 0], ticks = 0, rounds = 0, hits = 0, blocks = 0, draws = 0, why: [[String: (Int, Int, Float)]] = [[:], [:]] }
         let results = await withTaskGroup(of: (Int, Int, Tally).self) { group in
             for a in everyone.indices { for b in everyone.indices { group.addTask { await RoomyThread.result {
                 var tally = Tally()
                 for game in 0..<games {
-                    let seed = UInt64(a * 1000 + b * 100 + game * 2), hasDrawing = game % 2 == 0
-                    var match = Match([everyone[a], everyone[b]], loadouts: [loadout(a * 7 + b + game), loadout(a + b * 5 + game * 3 + 2)], rules: Match.Rules(wins: 1, width: 615, hasDrawing: hasDrawing)), one = Brain(.hard, seed: seed + 1), two = Brain(.hard, seed: seed + 2)
-                    if hasDrawing { var dice = Dice(seed: seed + 3); match.wait(); match.begin([Drawing.sketch(&dice), Drawing.sketch(&dice)]) }
+                    let seed = UInt64(a * 1000 + b * 100 + game * 2)
+                    var match = Match([everyone[a], everyone[b]], loadouts: [loadout(a * 7 + b + game), loadout(a + b * 5 + game * 3 + 2)], rules: Match.Rules(wins: 1, width: 615)), one = Brain(.hard, seed: seed + 1), two = Brain(.hard, seed: seed + 2)
                     var last: [Blow.ID?] = [nil, nil], times: [Float] = [0, 0], health = match.fighters.map(\.health)
                     let isCurious = CommandLine.arguments.contains("--why")
                     let winner = round(&match, &one, &two) { match in
@@ -551,10 +550,10 @@ nonisolated enum FightCheck {
         func play() -> UInt64 {
             var total: UInt64 = 1469598103934665603
             for game in 0..<6 {
-                var match = Match([everyone[game % 6], everyone[(game * 5 + 2) % 6]], loadouts: [loadout(game), loadout(game + 3)], rules: Match.Rules(wins: 2, hasDrawing: true)), dice = Dice(seed: UInt64(game + 1)), held: [Buttons] = [[], []], left = [0, 0]
+                var match = Match([everyone[game % 6], everyone[(game * 5 + 2) % 6]], loadouts: [loadout(game), loadout(game + 3)], rules: Match.Rules(wins: 2)), dice = Dice(seed: UInt64(game + 1)), held: [Buttons] = [[], []], left = [0, 0]
                 match.wait()
                 for _ in 0..<2500 {
-                    if match.phase == .waiting { match.begin([Drawing.sketch(&dice), Drawing.sketch(&dice)]) }
+                    if match.phase == .waiting { match.begin() }
                     for i in 0..<2 {
                         left[i] -= 1
                         if left[i] <= 0 { left[i] = dice.count(3, 20); held[i] = Buttons(rawValue: UInt8(dice.count(0, 255))) }
@@ -579,7 +578,7 @@ nonisolated enum FightCheck {
     private static func duel(_ everyone: [FighterKit]) -> [Line] {
         var lines: [Line] = []
         for (delay, jitter) in [(1, 1), (3, 2), (6, 4), (12, 6)] {
-            var match = Match([everyone[0], everyone[3]], loadouts: [loadout(2), loadout(7)], rules: Match.Rules(wins: 2, seconds: 20, hasDrawing: true)), dice = Dice(seed: 77)
+            var match = Match([everyone[0], everyone[3]], loadouts: [loadout(2), loadout(7)], rules: Match.Rules(wins: 2, seconds: 20)), dice = Dice(seed: 77)
             match.wait()
             var duels = [Duel(match, side: 0), Duel(match, side: 1)], brains = [Brain(.hard, seed: 5), Brain(.hard, seed: 6)], post: [(at: Int, to: Int, tick: Int, buttons: Buttons, lead: Int)] = [], order = [0, 0], held = 0, steps = 0, rounds = 0
             for frame in 0..<3000 {
@@ -589,9 +588,7 @@ nonisolated enum FightCheck {
                     for one in post where one.to == i && one.at <= frame { duels[i].hear(one.tick, one.buttons, lead: one.lead) }
                     post.removeAll { $0.to == i && $0.at <= frame }
                     if duels[i].isWaiting, duels[1 - i].isWaiting {
-                        let drawn = [Drawing.sketch(&dice), Drawing.sketch(&dice)]
-                        for n in 0..<2 { duels[n].begin(drawn) }
-                        rounds += 1
+                        for n in 0..<2 { duels[n].begin() }
                     }
                     let result = duels[i].step(brains[i].buttons(for: i, in: duels[i].now))
                     if duels[i].isHeldUp { held += 1 }
@@ -602,6 +599,7 @@ nonisolated enum FightCheck {
                     }
                 }
             }
+            rounds = duels[0].now.round
             let both = Set(duels[0].checks.keys).intersection(duels[1].checks.keys), agree = both.filter { duels[0].checks[$0] == duels[1].checks[$0] }.count, slow = Double(held) / Double(steps)
             lines.append(Line(isGood: agree == both.count && both.count > 15 && rounds > 1 && (delay > 6 || slow < 0.05), text: String(format: "two Macs %d to %d ms apart see the same fight: %d of %d checks agree over %d rounds, held up %.0f%% of the time", delay * 1000 / 60, (delay + jitter) * 1000 / 60, agree, both.count, rounds, slow * 100)))
         }
@@ -684,23 +682,6 @@ nonisolated enum FightCheck {
             lines.append(Line(isGood: expert.ended + normal.ended >= games * 2 - 1 && (30...85).contains(share.0) && share.1 < 45, text: "\(boss.name) can be beaten, but not by everyone: Expert wins \(share.0)% and Normal \(share.1)%"))
         }
         return lines
-    }
-
-    private static func drawings(_ everyone: [FighterKit]) -> [Line] {
-        var dice = Dice(seed: 9), unfair = 0
-        for _ in 0..<200 { let one = Drawing.sketch(&dice); if !one.isFair || !one.isUsable { unfair += 1 } }
-        // More line than there is ink for.
-        let endless = Drawing((0..<900).map { simd_float2(Float($0), 50) })
-        func speed(_ length: Int) -> (startup: Float, reach: Float) {
-            let shape = Drawing.shape(of: Drawing((0...length / 2).map { simd_float2(0, Float($0) * 2) }).samples).shape
-            return (Blow.smash(with: shape).startup, shape.reach)
-        }
-        let short = speed(50), long = speed(180), kept = (try? JSONDecoder().decode(Drawing.self, from: JSONEncoder().encode(endless))) == endless
-        return [
-            Line(isGood: unfair == 0 && endless.length <= Drawing.ink + 0.1 && endless.isFair, text: String(format: "nobody gets more than %.0f cm of ink", Drawing.ink)),
-            Line(isGood: long.startup > short.startup + 3 && long.reach > short.reach * 2, text: String(format: "a long weapon is slower: %.0f cm takes %.0f sixtieths, %.0f cm takes %.0f", long.reach, long.startup, short.reach, short.startup)),
-            Line(isGood: kept, text: "a drawing gets to the other Mac exactly as it was"),
-        ]
     }
 
     private static func training(_ everyone: [FighterKit]) -> [Line] {

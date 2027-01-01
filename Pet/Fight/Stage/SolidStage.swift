@@ -67,7 +67,6 @@ nonisolated final class SolidStage {
 
     /// Places all over a thing that something can touch.
     private static func surface(of thing: Thing) -> [simd_float3] {
-        if case .drawing = thing.kind { return thing.shape.points }
         // The corners of a tile, and more places in between.
         let points = thing.shape.points, low = points.reduce(points[0]) { simd_min($0, $1) }, high = points.reduce(points[0]) { simd_max($0, $1) }
         return (0..<5).flatMap { i in (0..<5).flatMap { j in [low.z, high.z].map { simd_float3(low.x + (high.x - low.x) * Float(i) / 4, low.y + (high.y - low.y) * Float(j) / 4, $0) } } }

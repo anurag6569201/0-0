@@ -7,7 +7,6 @@ your own apps are your powers.
 - [Dock Fight](dock-fight.md): the full game idea
 - [Powers and bosses](powers.md): what every power does, and ideas for more
 - [The Mac as a toolbox](mac-tools.md): how fighters pick up and use things on your Mac
-- [Draw it, then use it](draw-and-use.md): draw a weapon and fight with it
 - [Inspiration](inspiration.md): ideas from Animator vs. Animation, and what we took from it
 - [Recordings](fight-recordings.md): the movements to fetch from Mixamo, and how to change a move
 - [Roadmap](roadmap.md): what exists, what comes next, and when each step is done

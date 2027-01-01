@@ -8,12 +8,7 @@ Two films by Alan Becker, looked at as still frames about 3 to 9 seconds apart, 
 A drawn figure comes alive, fights the mouse pointer that made it, and wrecks the computer it lives in. People clearly
 enjoy watching a desktop get used as a battlefield. Here it would be their own desktop, and they would be playing.
 
-Everything below is **proposed**, apart from drawing, which is chosen.
-
-## The idea we took: draw it, then use it
-
-In the first film the animator draws weapons and they become real. In Dock Fight both fighters can do that, with the same
-ink and the same time. See [Draw it, then use it](draw-and-use.md).
+Everything below is **proposed**.
 
 **Not taken:** in the films the opponent is the mouse pointer. Pointer against character is not an equal fight, so
 Dock Fight stays character against character.
@@ -23,7 +18,7 @@ Dock Fight stays character against character.
 | In the films | In Dock Fight |
 |---|---|
 | The figure takes tools from the toolbar and fights with them | Already in [the toolbox](mac-tools.md). The films suggest tools should leave a **visible gap** where they were |
-| The animator draws weapons and creatures that come alive | **Draw it, then use it:** chosen, see above |
+| The animator draws weapons and creatures that come alive | Drawing weapons was built and taken out again on 2027-01-01. It held up every round, and the apps are the better weapons |
 | The program's panels bend, burn and fall apart | **Lasting damage:** the desktop looks worse with every round, then is restored |
 | The figure makes copies of itself that fight together | **Duplicate:** one copy for five seconds, which falls after a single hit |
 | Figures in a web page fight in their own small world, then come out | **Window worlds:** kick someone *into* a window and the fight goes on inside it, until the glass breaks |

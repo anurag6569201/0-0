@@ -59,7 +59,6 @@ struct FightSetup: Codable, Equatable {
     var seconds: Int? = 60
     var hasApps = true
     var hasBans = true
-    var hasDrawing = true
     /// What the other side does in training.
     var dummy = Dummy.stand
 

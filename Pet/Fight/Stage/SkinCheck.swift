@@ -225,10 +225,6 @@ nonisolated enum SkinCheck {
 
     /// The surface of something in a hand, as points.
     static func probes(_ thing: Thing) -> [simd_float3] {
-        if case .drawing(_, let line, _) = thing.kind {
-            let middle = line.reduce(.zero, +) / Float(max(line.count, 1))
-            return line.map { thing.point(simd_float3($0.x - middle.x, $0.y - middle.y, 0)) }
-        }
         var all: [simd_float3] = []
         for x in stride(from: Float(-13), through: 13, by: 6.5) { for y in stride(from: Float(-13), through: 13, by: 6.5) { for z in [Float(-2), 2] { all.append(thing.point(simd_float3(x, y, z))) } } }
         return all

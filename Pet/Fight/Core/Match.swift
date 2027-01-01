@@ -50,14 +50,12 @@ nonisolated struct Match: Sendable {
         var width: Float = 840
         /// Nobody loses health.
         var isTraining = false
-        /// Both draw something before every round.
-        var hasDrawing = false
         /// The one on the right is a boss.
         var boss: Boss?
     }
 
     enum Phase: Equatable, Sendable {
-        /// Nothing has begun yet, or both are still drawing.
+        /// Nothing has begun yet.
         case waiting
         /// The fighters get ready and the round is called.
         case ready
@@ -618,15 +616,15 @@ nonisolated struct Match: Sendable {
             }
             arena.zones = []
             arena.night = nil
-            if rules.hasDrawing { change(to: .waiting) } else { change(to: .ready); say(.round(round)) }
+            change(to: .ready)
+            say(.round(round))
         case .over: break
         }
     }
 
-    /// Calls the round. `drawings` is what both have drawn for it.
-    mutating func begin(_ drawings: [Drawing?] = [nil, nil]) {
+    /// Calls the first round.
+    mutating func begin() {
         guard phase == .waiting else { return }
-        for (i, drawing) in drawings.enumerated() { if let drawing { give(drawing, to: i) } }
         change(to: .ready)
         say(.round(round))
     }

@@ -1,14 +1,12 @@
 import simd
 
-/// Something solid that can be held, swung, thrown and dropped: an app's tile, or whatever somebody has drawn.
+/// Something solid that can be held, swung, thrown and dropped: an app's tile.
 ///
 /// Places are on screen: centimetres from the middle of the arena, x to the right, y up, z towards the viewer.
 nonisolated struct Thing: Sendable {
     enum Kind: Equatable, Sendable {
         /// The tile of the app in one of a fighter's slots.
         case tile(owner: Int, slot: Int)
-        /// What a fighter drew before the round, or a piece of it.
-        case drawing(owner: Int, line: [simd_float2], isPiece: Bool)
     }
 
     /// What it is made of: the points it touches things with, seen from its middle, and how hard it is to move and to turn.

@@ -1,7 +1,7 @@
 # The Mac as a toolbox
 
-How fighters in [Dock Fight](dock-fight.md) pick up and use the things on your Mac. **Dock icons** and
-[drawn weapons](draw-and-use.md) are built. Everything else here is an idea.
+How fighters in [Dock Fight](dock-fight.md) pick up and use the things on your Mac. **Dock icons**
+are built. Everything else here is an idea.
 
 ## The idea
 

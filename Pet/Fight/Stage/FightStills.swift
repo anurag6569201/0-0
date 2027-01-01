@@ -95,20 +95,6 @@ final class FightStills {
             if tick == 4 { match.order(0, .take(slot: 0)) }
             if tick == 46 { match.order(0, .toss) }
         }))
-        for n in 0..<5 {
-            trials.append(Trial(name: "draw\(n)", frames: [3, 16, 40, 80, 104, 112, 117, 128], act: { tick, match in
-                if tick == 1 {
-                    var dice = Dice(seed: 1)
-                    // One of every kind.
-                    var found: [Drawing] = []
-                    while found.count < 40 { found.append(.sketch(&dice)) }
-                    let kinds = found.sorted { Drawing.shape(of: $0.samples).shape.reach > Drawing.shape(of: $1.samples).shape.reach }
-                    match.give(kinds[n * 9], to: 0)
-                }
-                if tick == 60, let thing = match.arena.things.first { match.order(0, .pick(thing: thing.id)) }
-                if tick == 98 { match.strike(0, .jab) }
-            }, far: 170))
-        }
         for trial in trials where only.isEmpty || only.contains(trial.name) {
             let slots = [AppSlot(bundleID: "com.apple.\(trial.power.rawValue)", name: trial.power.name, power: trial.power), AppSlot(bundleID: "com.apple.iCal", name: "Calendar", power: .meeting)]
             guard let session = FightSession(FightSession.Setup(

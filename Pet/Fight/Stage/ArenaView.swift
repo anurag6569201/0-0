@@ -60,7 +60,6 @@ final class ArenaView {
         if powers.contains(.beachBall) { add(beachBall()) }
         for (power, kind) in [(AppPower.inbox, Arena.Zone.Kind.mail), (.sticky, .notes), (.trash, .trash)] where brought.contains(power) { shapes += ZoneView.shapes(kind, scale: CGFloat(scale), looks: looks) }
         shapes += models.values.compactMap { $0.copy() as? SCNGeometry }
-        for ink in inks { shapes.append(InkTube.geometry([simd_float2(0, 0), simd_float2(1, 1), simd_float2(2, 1), simd_float2(3, 2)], scale: scale, material: ink)) }
         for shape in shapes {
             let size = max(shape.boundingBox.max.x - shape.boundingBox.min.x, shape.boundingBox.max.y - shape.boundingBox.min.y, 1)
             func sample(_ shape: SCNGeometry) -> SCNNode {
@@ -82,7 +81,7 @@ final class ArenaView {
     }
 
     /// What will be needed soon, for getting it ready in advance.
-    var supplies: [Any] { Array(models.values) + inks }
+    var supplies: [Any] { Array(models.values) }
 
     private func at(_ place: simd_float3) -> SCNVector3 { SCNVector3(place.x * scale, place.y * scale, place.z * scale) }
     private func length(_ centimetres: CGFloat) -> CGFloat { centimetres * CGFloat(scale) }
@@ -145,10 +144,7 @@ final class ArenaView {
         return NSColor(srgbRed: CGFloat(pixel[0]) / 255 * 0.72, green: CGFloat(pixel[1]) / 255 * 0.72, blue: CGFloat(pixel[2]) / 255 * 0.72, alpha: 1)
     }
 
-    private lazy var inks = [InkTube.material(of: 0), InkTube.material(of: 1)]
-
     private func geometry(of thing: Thing) -> SCNGeometry? {
-        if case .drawing(let owner, let line, _) = thing.kind { return InkTube.geometry(line, scale: scale, material: inks[owner]) }
         guard case .tile(let owner, let index) = thing.kind, loadouts[owner].slots.indices.contains(index) else { return nil }
         return tile(loadouts[owner].slots[index])
     }
@@ -184,25 +180,6 @@ final class ArenaView {
 
     /// A tile comes apart into pieces that still show what it was.
     func shatter(_ thing: Thing) {
-        if case .drawing(let owner, let line, let isPiece) = thing.kind {
-            // The first time it only snaps in two, and the match has the halves. After that there are just splinters.
-            guard isPiece else { return }
-            for start in stride(from: 0, to: max(line.count - 2, 1), by: 3) {
-                let part = Array(line[start..<min(start + 4, line.count)])
-                guard part.count > 1 else { continue }
-                let node = SCNNode(geometry: InkTube.geometry(part, scale: scale, material: inks[owner])), middle = part.reduce(.zero, +) / Float(part.count) - line.reduce(.zero, +) / Float(line.count)
-                let from = at(thing.point(simd_float3(middle.x, middle.y, 0))), drift = CGFloat.random(in: -130...130), up = CGFloat.random(in: 60...240), turn = CGFloat.random(in: -9...9)
-                node.castsShadow = true
-                scene.rootNode.addChildNode(node)
-                leave(node, in: 1.2) { [scale] node, t in
-                    let time = t * 1.2, floor = CGFloat(Drawing.radius * scale)
-                    node.position = SCNVector3(from.x + drift * min(time, 0.6), max(from.y + up * time - 490 * CGFloat(scale) * time * time, floor), from.z)
-                    if node.position.y > floor + 1 { node.eulerAngles.z = turn * time }
-                    node.opacity = min((1 - t) / 0.3, 1)
-                }
-            }
-            return
-        }
         guard case .tile(let owner, let index) = thing.kind, loadouts[owner].slots.indices.contains(index), let material = shard(of: loadouts[owner].slots[index]) else { return }
         let side = length(30), whole = CGSize(width: side, height: side), middle = at(thing.place)
         var dice = SystemRandomNumberGenerator()

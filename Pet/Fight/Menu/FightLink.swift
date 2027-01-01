@@ -5,14 +5,15 @@ import Network
 /// The line between two Macs that fight each other. They find each other on the same network, or directly by Wi-Fi, with a room
 /// code. The code is also the key: whoever does not know it can neither join nor listen in.
 ///
-/// What travels: characters, outfits, the five chosen apps, drawn lines, and buttons. Nothing else.
+/// What travels: characters, outfits, the five chosen apps, and buttons. Nothing else.
 nonisolated final class FightLink: @unchecked Sendable {
     /// Everything that is said, apart from buttons.
     enum Word: Codable, Sendable {
         case hello(Hello)
         /// Which app is taken away from the other side.
         case ban(Int?)
-        case drawing(round: Int, Drawing?)
+        /// Everything is loaded, and the fight can begin.
+        case ready
         /// `game` counts the matches. The last one goes on behind the result, so what it says must not be taken for the next one.
         case check(game: Int, tick: Int, UInt64)
         case again

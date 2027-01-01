@@ -15,7 +15,7 @@ What exists, and what could come next. See [the idea](idea.md) and [Dock Fight](
 **Dock Fight**
 
 - Two characters with real contact, recorded movement, falls and sounds, each with a style of their own
-- 15 app powers, four Mac powers, Force Quit, thrown app tiles and drawn weapons
+- 15 app powers, four Mac powers, Force Quit, and thrown app tiles
 - Computer, two players, watch, arcade with five bosses, training, ghosts, and a friend on the same network
 - Bans, rounds, records, replay, and clips with sound
 - Automated checks for reach, movement, balance, playing in step over a slow line, and every menu
@@ -37,7 +37,7 @@ The friend mode has been tested with two copies on one Mac, and with an artifici
 
 ### 3. The first clip
 
-**Clip:** "My apps are weapons now". A drawn weapon, a thrown app, and a Force Quit to end it.
+**Clip:** "My apps are weapons now". An app swung, an app thrown, and a Force Quit to end it.
 
 **Stop and check:** if people ask how to get it, go on. If nobody cares, change the idea before building more.
 

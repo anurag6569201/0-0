@@ -38,7 +38,6 @@ enum MenuStills {
             game.setup.mode = .computer
         }
         if wants("reveal") { await draw(RevealView(game: game), "reveal") }
-        if wants("draw") { await draw(DrawingView(game: game, who: 0), "draw") }
         if wants("pause") { await draw(PauseView(game: game), "pause") }
         if wants("keys") { await draw(KeysView(controls: nil).background(Color(white: 0.16)), "keys", size: CGSize(width: 470, height: 560)) }
         guard wants("result") || wants("replay") || wants("clip") else { return }

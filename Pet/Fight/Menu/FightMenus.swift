@@ -15,7 +15,6 @@ struct FightMenus: View {
             case .lobby: LobbyView(game: game).padding(.top, top).transition(.opacity)
             case .reveal: RevealView(game: game).padding(.top, top).transition(.opacity)
             case .waiting: Badge(text: "Waiting for your friend")
-            case .drawing(let who): DrawingView(game: game, who: who).id(who).transition(.opacity)
             case .paused: PauseView(game: game).transition(.opacity)
             case .over(let winner): ResultView(game: game, winner: winner).padding(.top, top).transition(.opacity)
             }

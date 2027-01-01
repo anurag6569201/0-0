@@ -22,7 +22,7 @@ anything that changes how something looks or moves, use the `judge-fight` skill 
 
 ## 1. An online duel breaks off when direct Wi-Fi drops
 
-**What happens.** In one of four test duels neither side got the other's drawing. Both waited, and about 20 seconds after the line was lost
+**What happens.** In one of four test duels neither side got the word that the other was ready. Both waited, and about 20 seconds after the line was lost
 both were back in the lobby.
 
 **Cause, from the system log.** The connection ran over `awdl0`, the direct Wi-Fi between Macs. macOS dropped that route 2.8 seconds after

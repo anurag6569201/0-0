@@ -50,8 +50,8 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
 
     /// Plays against whoever is at the other end of the line. `side` is one's own.
     func play(over link: FightLink, side: Int, game: Int) { lock.withLock { (self.link, self.game) = (link, game); duel = Duel(match, side: side) } }
-    /// Calls the round, on both Macs with the same drawings.
-    func beginDuel(_ drawings: [Drawing?]) { lock.withLock { duel?.begin(drawings) } }
+    /// Calls the first round, on both Macs.
+    func beginDuel() { lock.withLock { duel?.begin() } }
     var checks: [Int: UInt64] { lock.withLock { duel?.checks ?? [:] } }
     private var watcher: HabitWatcher?
     /// Learns from whoever plays on the left.
@@ -81,8 +81,6 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
     var lastMoments: FightMemory? { ending ?? (rememberLeft == nil ? nil : memory) }
     private static let remembers = 60 * 3
     var onOver: ((Int) -> Void)?
-    /// Called when the match waits for the next round to be called.
-    var onWaiting: (() -> Void)?
 
     init?(_ setup: Setup, input: FightInput) {
         let figures = setup.figures ?? zip(setup.kits, setup.outfits).compactMap { FighterFigure($0.figure, outfit: $1) }
@@ -171,7 +169,6 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
     private func advanceDuel(_ link: FightLink) {
         guard duel != nil else { return }
         let heard = link.takeButtons(of: game), own = input.buttons(for: 0, isAlone: true)
-        var hasEnded = false
         before = now
         arenaBefore = match.arena
         let (result, check) = room.run {
@@ -179,7 +176,7 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
             let result = duel!.step(own)
             if duel!.isWaiting {
                 // Nothing counts until the round is called, so they only sway here.
-                if !isBetweenRounds { match = duel!.now; hasEnded = true }
+                if !isBetweenRounds { match = duel!.now }
                 match.tick([[], []])
             } else { match = duel!.now }
             isBetweenRounds = duel!.isWaiting
@@ -187,7 +184,6 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
             return (result, duel!.checks.max { $0.key < $1.key })
         }
         if let send = result.send { link.send(send.tick, send.buttons, lead: send.lead, game: game) }
-        if hasEnded { DispatchQueue.main.async { [weak self] in self?.onWaiting?() } }
         for event in result.events { react(to: event) }
         remember(result.events)
         if let (tick, sum) = check, tick > checked {
@@ -198,7 +194,6 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
 
     private func advance() {
         if let link { advanceDuel(link); return }
-        let phase = match.phase
         before = now
         arenaBefore = match.arena
         room.run {
@@ -207,7 +202,6 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
             watcher?.watch(match)
             now = match.fighters.map(FighterPicture.init)
         }
-        if match.phase == .waiting, phase != .waiting { DispatchQueue.main.async { [weak self] in self?.onWaiting?() } }
         for event in match.events { react(to: event) }
         remember(match.events)
     }
@@ -335,7 +329,7 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
         case .knock(let speed): play(.wood, volume: min(speed / 420, 1), at: side)
         case .cracks: play(.glass, volume: 0.22, at: side)
         case .breaks(let thing):
-            if case .drawing = thing.kind { play(.wood, volume: 1, at: side) } else { play(.glass, volume: 0.55, at: side) }
+            play(.glass, volume: 0.55, at: side)
             stage.arena.shatter(thing)
         case .appPower(let power):
             note(power.name, event.who)

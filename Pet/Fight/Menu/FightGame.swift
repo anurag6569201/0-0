@@ -12,8 +12,6 @@ final class FightGame {
         case closed, loading, lobby
         /// Both line-ups face to face, and everyone takes one away from the other.
         case reveal
-        /// This side draws.
-        case drawing(Int)
         /// The friend at the other end is not ready yet.
         case waiting
         case fighting, paused
@@ -57,7 +55,6 @@ final class FightGame {
     @ObservationIgnored private var begun = 0
     /// Who stood on the right before the arcade put others there.
     @ObservationIgnored private var usualOpponent: FightSetup.Corner?
-    @ObservationIgnored private var drawings: [Drawing?] = [nil, nil]
     @ObservationIgnored private var hidPet = false
     @ObservationIgnored private var opening: Task<Void, Never>?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -177,7 +174,6 @@ final class FightGame {
         case .paused: resume()
         case .lobby, .loading: close()
         case .reveal: backToLobby()
-        case .drawing(let who): finishDrawing(Drawing(), by: who)
         case .waiting: hangUp(); backToLobby()
         case .over: backToLobby()
         case .closed: break
@@ -332,7 +328,7 @@ final class FightGame {
     private(set) var friendBan: (Int?)?
     private var isHost = true
     @ObservationIgnored private var link: FightLink?
-    @ObservationIgnored private var friendDrawings: [Int: Drawing?] = [:]
+    @ObservationIgnored private var isReady = (me: false, friend: false)
     @ObservationIgnored private var friendChecks: [Int: UInt64] = [:]
     @ObservationIgnored private var wantsAgain = (me: false, friend: false)
     /// Counts the matches against this friend, the same on both Macs.
@@ -349,9 +345,7 @@ final class FightGame {
     /// What was agreed on. The one who opened the room decides.
     private var terms: (rules: Match.Rules, hasApps: Bool, hasBans: Bool) {
         if isOnline, !isHost, let friend { return (friend.rules, friend.hasApps, friend.hasBans) }
-        var rules = setup.rules
-        rules.hasDrawing = setup.hasDrawing && setup.mode != .training
-        return (rules, setup.hasApps, setup.hasBans)
+        return (setup.rules, setup.hasApps, setup.hasBans)
     }
     private var ownWidth: Float { Float(screen.frame.width) / Self.scale(for: screen.frame.size) }
 
@@ -394,7 +388,7 @@ final class FightGame {
         link?.close()
         link = nil
         (line, friend, friendBan) = (.closed, nil, nil)
-        friendDrawings = [:]
+        isReady = (false, false)
         friendChecks = [:]
         wantsAgain = (false, false)
         game = 0
@@ -438,9 +432,8 @@ final class FightGame {
             guard friendBan == nil else { return }
             friendBan = .some(index)
             if step == .reveal || step == .waiting { finishOnlineReveal() }
-        case .drawing(let round, let drawing):
-            guard drawing?.isFair != false else { lostFriend("Your friend’s drawing could not be read."); return }
-            friendDrawings[round] = .some(drawing)
+        case .ready:
+            isReady.friend = true
             callTogether()
         case .check(let number, let tick, let sum):
             guard number == game else { return }
@@ -470,7 +463,7 @@ final class FightGame {
         bans = [nil, nil]
         friendBan = nil
         ownBan = nil
-        friendDrawings = [:]
+        isReady = (false, false)
         friendChecks = [:]
         wantsAgain = (false, false)
         if terms.hasApps, terms.hasBans { show(.reveal) } else { launch { await self.begin() } }
@@ -497,17 +490,12 @@ final class FightGame {
         }
     }
 
-    /// Calls the round as soon as both drawings are there.
+    /// Calls the first round as soon as both Macs have everything.
     private func callTogether() {
-        guard isOnline, let session, step == .waiting, drawings[side] != nil || ownDrawingIsDone else { return }
-        let round = session.state.round
-        // Without drawings this only says that the other side is there.
-        guard friendDrawings.keys.contains(round) else { return }
-        if let drawn = friendDrawings[round] { drawings[1 - side] = drawn }
-        session.beginDuel(drawings)
+        guard isOnline, let session, step == .waiting, isReady.me, isReady.friend else { return }
+        session.beginDuel()
         show(.fighting)
     }
-    @ObservationIgnored private var ownDrawingIsDone = false
 
     /// Both Macs work out the same fight. If they ever do not, it is better to say so.
     private func compare() {
@@ -588,7 +576,6 @@ final class FightGame {
         windows = await ArenaWindows.pictures(on: screen)
         guard let bodies = await bodies(corners), !Task.isCancelled, step != .closed, let session = make(corners, bodies, players: players(skill: skill ?? setup.skill), rules: rules, loadouts: loadouts) else { return }
         if let boss { session.display.sides[1].name = boss.name; session.display.sides[1].style = "Boss" }
-        session.onWaiting = { [weak self, weak session] in if let session { self?.prepareRound(of: session) } }
         session.onOver = { [weak self, weak session] winner in if let session { self?.finish(session, winner: winner) } }
         // Whoever plays alone teaches their own ghost.
         if [.computer, .arcade, .ghost].contains(setup.mode) { session.learn(from: GhostStore.shared.mine.habits) }
@@ -603,47 +590,15 @@ final class FightGame {
         await overlay?.prepare(session)
         guard !Task.isCancelled, step != .closed else { return }
         present(session)
-        prepareRound(of: session)
-    }
-
-    /// Before every round: whoever is a person draws, then the round is called.
-    private func prepareRound(of session: FightSession) {
-        guard session === self.session else { return }
-        drawings = [nil, nil]
-        ownDrawingIsDone = false
-        guard session.state.rules.hasDrawing else {
-            if isOnline { ownDrawingIsDone = true; link?.say(.drawing(round: session.state.round, nil)); show(.waiting); callTogether() } else { call() }
-            return
-        }
-        switch setup.mode {
-        case .online:
-            overlay?.showDisplay(false)
-            show(.drawing(side))
-        case .watch: drawings = [Drawing.sketch(&dice), Drawing.sketch(&dice)]; call()
-        default:
-            if !setup.mode.hasTwoPeople { drawings[1] = Drawing.sketch(&dice) }
-            overlay?.showDisplay(false)
-            show(.drawing(0))
-        }
-    }
-
-    func finishDrawing(_ drawing: Drawing, by who: Int) {
-        guard step == .drawing(who) else { return }
-        drawings[who] = drawing.isUsable ? drawing : nil
         if isOnline {
-            ownDrawingIsDone = true
-            link?.say(.drawing(round: session?.state.round ?? 1, drawings[who]))
+            isReady.me = true
+            link?.say(.ready)
             show(.waiting)
             callTogether()
-            return
+        } else {
+            show(.fighting)
+            session.change { $0.begin() }
         }
-        if who == 0, setup.mode.hasTwoPeople { show(.drawing(1)) } else { call() }
-    }
-
-    /// Everything is ready: the menus go, and the round begins.
-    private func call() {
-        show(.fighting)
-        session?.change { [drawings] in $0.begin(drawings) }
     }
 
     private func show(_ next: Step) {

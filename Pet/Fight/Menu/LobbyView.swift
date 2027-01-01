@@ -79,10 +79,7 @@ struct LobbyView: View {
             }
             HStack(spacing: 18) {
                 Toggle("Apps", isOn: $game.setup.hasApps)
-                if mode != .training {
-                    if mode != .arcade { Toggle("Bans", isOn: $game.setup.hasBans).disabled(!game.setup.hasApps) }
-                    Toggle("Draw a weapon", isOn: $game.setup.hasDrawing)
-                }
+                if mode != .training, mode != .arcade { Toggle("Bans", isOn: $game.setup.hasBans).disabled(!game.setup.hasApps) }
             }
             .toggleStyle(.checkbox).font(.system(size: 13, weight: .medium)).padding(.top, 3)
         }
