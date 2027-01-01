@@ -6,7 +6,9 @@ automation code came across.
 
 ## Run
 
-Open `Pet.xcodeproj` in Xcode and press Run. The pet appears on the display under the pointer and follows it
+The character and animation assets are not included in this repository. The app builds without them but shows no character; see [Character files](#character-files).
+
+Open `Pet.xcodeproj` in Xcode and press Run. With the assets in place, the pet appears on the display under the pointer and follows it
 across connected displays. Use the dancer icon in the menu bar to show, hide, dress, kick, wave, dance, sit or climb.
 
 Each display has its own row of Mission Control Spaces, including full-screen apps. Switch Desktops and
