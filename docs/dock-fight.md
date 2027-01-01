@@ -70,7 +70,10 @@ Bans and apps can each be turned off.
   not stronger: the computer plays hundreds of rounds to check that.
 - **Apps are heavy tiles.** They can be swung, thrown, blocked with, broken and picked up by either side.
 - **Things have weight too.** The pages of a meeting tip over when somebody runs into them, and a sash swings by itself.
-- **The edge of the screen is a wall.** Clicks still go through to your desktop while they fight.
+- **The edge of the screen is a wall, and it can break.** Hard hits close to it leave cracks. Two of them, and the next of somebody's heaviest
+  kicks sends the other one through, once in a round at most. They land on the next desktop, and the kicker follows through the hole, each in
+  their own way (`Breach`). It hurts, but never ends a round. The real desktops slide along (`DesktopSlide`). With only one of them, or when
+  macOS does not allow it, a made-up one comes in (`EdgeView`). Closing the game goes back to where it began. Clicks still go through to your desktop while they fight.
 - **Damage stays.** Clothes get dusty, tired fighters drop their hands, and a hard hit to the head shakes off more and more sweat.
 
 ## With a friend

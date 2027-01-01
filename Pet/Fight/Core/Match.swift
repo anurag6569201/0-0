@@ -15,6 +15,8 @@ nonisolated struct FightEvent: Sendable {
         case takes(thing: Int)
         /// A heel against the floor, with everything behind it.
         case stomp
+        /// The edge of the screen gives way a little, somebody is thrown against it, and it bursts.
+        case edgeCracks(Int), edgeHit, edgeBreaks
         case throwsThing(thing: Int)
         /// Something hard against the floor or against a body.
         case knock(speed: Float)
@@ -104,6 +106,7 @@ nonisolated struct Match: Sendable {
     /// As far as a body can fall. What is nearer to the viewer looks bigger, so this is a little short of the edge.
     private var walls: ClosedRange<Float> { (-half + 24)...(half - 24) }
     private static let startDistance: Float = 105
+    static var startMark: Float { startDistance }
     /// Nobody stands nearer to the edge of the screen than this, so that the leg behind is still to be seen.
     private static let margin: Float = 54
 
@@ -117,7 +120,7 @@ nonisolated struct Match: Sendable {
 
     private mutating func say(_ call: FightEvent.Call) { events.append(FightEvent(kind: .call(call), place: .zero, who: 0)) }
     private mutating func note(_ kind: FightEvent.Kind, at place: simd_float3, by who: Int, way: simd_float3 = .zero) {
-        events.append(FightEvent(kind: kind, place: fighters[who].onScreen(place), who: who, way: fighters[who].onScreen(way)))
+        events.append(FightEvent(kind: kind, place: fighters[who].onScreen(place) - simd_float3(shift, 0, 0), who: who, way: fighters[who].onScreen(way)))
     }
 
     /// The same for what is not seen from a fighter's side: `on` is a place on screen.
@@ -156,7 +159,9 @@ nonisolated struct Match: Sendable {
     mutating func tick(_ buttons: [Buttons]) {
         if ticks > 0 { events.removeAll(keepingCapacity: true) }
         ticks += 1
-        if arena.rings.contains(where: \.isChoosing) {
+        if let wish = arena.breach?.pace {
+            pace += (wish - pace) * 0.55
+        } else if arena.rings.contains(where: \.isChoosing) {
             pace += (Ring.pace - pace) * 0.4
         } else if let now = slow {
             pace += (now.pace - pace) * 0.6
@@ -169,19 +174,20 @@ nonisolated struct Match: Sendable {
         clock += Self.step
         advancePhase(dt)
 
-        let isFighting = phase == .fighting
+        let isFighting = phase == .fighting && arena.breach == nil
         let buttons = choose(isFighting ? buttons : [[], []])
         for i in 0..<2 { fighters[i].listen(buttons[i], deltaTime: Self.step) }
         let ways = [away(from: 0), away(from: 1)], threats = [isThreatened(0), isThreatened(1)]
         for i in 0..<2 { aim(i) }
         for i in 0..<2 {
             let had = fighters[i].attack?.hasWhooshed ?? true
-            fighters[i].act(towards: ways[i], threat: threats[i], isFighting: isFighting, mark: isFighting ? nil : -Self.startDistance, deltaTime: dt)
+            fighters[i].act(towards: ways[i], threat: threats[i], isFighting: isFighting, mark: isFighting ? nil : mark(of: i), deltaTime: dt)
             if !had, let attack = fighters[i].attack, fighters[i].time > fighters[i].startup(attack.blow) - 0.1 {
                 fighters[i].update { $0.hasWhooshed = true }
                 note(.whoosh(force: attack.blow.force), at: fighters[i].root + simd_float3(0, 110, 40), by: i)
             }
         }
+        runBreach(dt)
         runArena(dt)
         runBoss(dt)
         keepApart(dt)
@@ -194,7 +200,7 @@ nonisolated struct Match: Sendable {
         sortLegs(dt)
         reachOut()
         // Everything in three steps for both at once. So each one acts on the other as they both were, and nobody is first.
-        let intents = [intent(0), intent(1)]
+        let isOut = arena.breach.map { $0.stage != .kick } ?? false, intents = isOut ? [nil, nil] : [intent(0), intent(1)]
         for i in 0..<2 { if let intent = intents[i] { correct(i, by: intent.wish, limb: intent.blow.limb, deltaTime: dt) } }
         var landed: [(i: Int, contact: Contact, attack: Fighter.Attack)] = []
         for i in 0..<2 { if let intent = intents[i], let attack = fighters[i].attack, let contact = contact(i, intent) { landed.append((i, contact, attack)) } }
@@ -217,6 +223,7 @@ nonisolated struct Match: Sendable {
 
     /// Bodies do not pass through each other, and nobody leaves the arena.
     private mutating func keepApart(_ dt: Float) {
+        guard arena.breach == nil else { return }
         let isLow = [fighters[0].isDown, fighters[1].isDown]
         let size = (fighters[0].kit.rig.size + fighters[1].kit.rig.size) / 2
         // Whoever lies on the floor takes up as much room as their legs do.
@@ -523,6 +530,11 @@ nonisolated struct Match: Sendable {
             end(o, by: i, at: contact.place)
             return
         }
+        if strain(o, by: blow, force: force) {
+            _ = fighters[o].drop(.flying, push: 120, isMirrored: way.x > 0)
+            breakThrough(by: i)
+            return
+        }
         hold(0.1, for: 0.03 + 0.035 * force)
         var effect = blow.effect
         if isCounter, effect == .flinch { effect = .stagger }
@@ -590,7 +602,7 @@ nonisolated struct Match: Sendable {
             change(to: .fighting)
             say(.fight)
         case .fighting:
-            guard rules.seconds != nil, !rules.isTraining else { return }
+            guard rules.seconds != nil, !rules.isTraining, arena.breach == nil else { return }
             timeLeft = max(timeLeft - dt, 0)
             guard timeLeft <= 0 else { return }
             // An update does not care who was ahead.
@@ -625,6 +637,7 @@ nonisolated struct Match: Sendable {
             }
             arena.zones = []
             arena.rings = []
+            (arena.cracks, arena.hole, arena.hasBroken) = ([0, 0], nil, false)
             arena.night = nil
             change(to: .ready)
             say(.round(round))

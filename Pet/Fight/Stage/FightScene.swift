@@ -19,9 +19,10 @@ nonisolated struct FighterPicture: Sendable {
     /// What is on its way to hit, and how far it has come.
     var strike: (limb: Blow.Limb, share: Float, isOut: Bool)?
 
-    init(_ fighter: Fighter) {
+    /// `shift` is how far the desktop has moved out of the picture.
+    init(_ fighter: Fighter, shift: Float = 0) {
         pose = fighter.pose
-        place = fighter.onScreen(fighter.root)
+        place = fighter.onScreen(fighter.root) - simd_float3(shift, 0, 0)
         depth = fighter.depth
         facing = fighter.facing
         yaw = fighter.yaw
@@ -56,6 +57,7 @@ final class FightScene {
     private let figures: [FighterFigure]
     private let solid: SolidStage?
     let arena: ArenaView
+    let edge: EdgeView
     /// How far the camera is from the desktop, in points. Far enough for bodies to keep their shape, near enough for a step
     /// towards the viewer to be seen.
     private static let distance: CGFloat = 3000
@@ -74,7 +76,8 @@ final class FightScene {
         Self.hasShownSamples = true
         spray = Spray(scene: scene, scale: scale)
         arena = ArenaView(scene: scene, scale: scale, size: size, effects: effects, figures: figures, loadouts: loadouts)
-        arena.warmUp()
+        edge = EdgeView(scene: scene, scale: scale, size: size)
+        arena.warmUp(with: edge.samples)
         let lens = SCNCamera()
         lens.projectionDirection = .vertical
         lens.fieldOfView = 2 * atan(size.height / 2 / Self.distance) * 180 / .pi

@@ -86,6 +86,9 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
     var lastMoments: FightMemory? { ending ?? (rememberLeft == nil ? nil : memory) }
     private static let remembers = 60 * 3
     var onOver: ((Int) -> Void)?
+    /// Somebody is thrown against an edge. Says whether the real desktops can move. A moment later the edge breaks.
+    var onStrain: ((Float) -> Bool)?
+    var onBreak: ((Float) -> Void)?
 
     init?(_ setup: Setup, input: FightInput) {
         let figures = setup.figures ?? zip(setup.kits, setup.outfits).compactMap { FighterFigure($0.figure, outfit: $1) }
@@ -99,7 +102,7 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
         stage = FightScene(figures, loadouts: setup.loadouts, size: setup.size, scale: setup.scale)
         stage.arena.windows = setup.windows
         arenaBefore = match.arena
-        before = match.fighters.map(FighterPicture.init)
+        before = match.fighters.map { [shift = match.shift] in FighterPicture($0, shift: shift) }
         now = before
         super.init()
         for (index, kit) in setup.kits.enumerated() {
@@ -171,6 +174,7 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
         }
         let shown = stage.show(pictures, holding: SolidStage.held(match.arena, before: arenaBefore, share: part), deltaTime: Float(flow))
         stage.arena.show(match.arena, before: arenaBefore, share: part, fighters: match.fighters, shown: shown, deltaTime: flow)
+        stage.edge.show(match.arena, shift: lastArenaShift(part), seconds: Float(passed), flow: Float(flow))
         stage.effects.update(deltaTime: flow)
         stage.tremble(passed)
         stage.spray.update(deltaTime: Float(flow))
@@ -193,7 +197,7 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
                 match.tick([[], []])
             } else { match = duel!.now }
             isBetweenRounds = duel!.isWaiting
-            now = match.fighters.map(FighterPicture.init)
+            now = match.fighters.map { [shift = match.shift] in FighterPicture($0, shift: shift) }
             return (result, duel!.checks.max { $0.key < $1.key })
         }
         if let send = result.send { link.send(send.tick, send.buttons, lead: send.lead, game: game) }
@@ -213,7 +217,7 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
             let buttons = [press(0), press(1)]
             match.tick(buttons)
             watcher?.watch(match)
-            now = match.fighters.map(FighterPicture.init)
+            now = match.fighters.map { [shift = match.shift] in FighterPicture($0, shift: shift) }
         }
         for event in match.events { react(to: event) }
         remember(match.events)
@@ -270,11 +274,19 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
         DispatchQueue.main.async { [weak self] in self?.onNight?(dark) }
     }
 
+    /// How far the old desktop is out of the picture, part of the way from one step to the next.
+    private func lastArenaShift(_ share: Float) -> Float {
+        func shift(_ arena: Arena) -> Float { arena.breach.map { $0.way * $0.pan * match.rules.width } ?? 0 }
+        let last = shift(arenaBefore), now = shift(match.arena)
+        // In the step in which everything is measured from the new desktop, nothing moves.
+        return abs(last) > abs(now) ? now : last + (now - last) * share
+    }
+
     /// Takes the light off the desktop while somebody chooses, so that the apps stand out.
     private func showFocus(_ passed: CGFloat) {
-        let wish: CGFloat = match.arena.rings.contains(where: \.isChoosing) ? 1 : 0
+        let wish: CGFloat = match.arena.rings.contains(where: \.isChoosing) || match.arena.breach?.isTense == true ? 1 : 0
         if wish > 0, !isFocused { play(.boom, volume: 0.4) }
-        if wish == 0, isFocused { play(.hardSwing, volume: 0.7) }
+        if wish == 0, isFocused, match.arena.breach == nil { play(.hardSwing, volume: 0.7) }
         isFocused = wish > 0
         guard wish != focus else { return }
         focus += (wish - focus) * (1 - exp(-passed / 0.09))
@@ -359,6 +371,30 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
             note("Cornered", 1 - event.who)
         case .knockout: play(.boom, volume: 0.8, at: side)
         case .takes: play(.wood, volume: 0.5, at: side)
+        case .edgeCracks:
+            play(.glass, volume: 0.5, at: side)
+            play(.hardGuarded, volume: 0.6, at: side)
+            stage.edge.crumble(side < 0 ? -1 : 1, 7)
+        case .edgeHit:
+            play(.hardKick, volume: 1, at: side)
+            play(.bodyFall, volume: 1, at: side)
+            play(.glass, volume: 0.6, at: side)
+            stage.quake()
+            stage.edge.crumble(side < 0 ? -1 : 1, 16)
+            let way: Float = side < 0 ? -1 : 1
+            stage.edge.isReal = false
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.stage.edge.isMadeUp, self.onStrain?(way) == true else { return }
+                self.lock.withLock { self.stage.edge.isReal = true }
+            }
+        case .edgeBreaks:
+            for _ in 0..<3 { play(.glass, volume: 1, at: side) }
+            play(.boom, volume: 1, at: side)
+            play(.whoosh, volume: 1, at: 0)
+            stage.quake()
+            stage.edge.burst(side < 0 ? -1 : 1)
+            let way: Float = side < 0 ? -1 : 1
+            if stage.edge.isReal { DispatchQueue.main.async { [weak self] in self?.onBreak?(way) } }
         case .stomp:
             // The heel, the weight behind it, and the floor underneath.
             play(.step, volume: 1, at: side)

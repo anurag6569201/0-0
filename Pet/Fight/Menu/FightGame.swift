@@ -39,6 +39,7 @@ final class FightGame {
     /// Why something did not work.
     var problem: String?
     private(set) var isStaging = false
+    @ObservationIgnored private(set) lazy var slide = DesktopSlide(on: screen)
     /// The last seconds of the last fight, for looking at them again.
     private(set) var memory: FightMemory?
 
@@ -78,6 +79,7 @@ final class FightGame {
             return
         }
         screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main ?? NSScreen.screens[0]
+        slide.screen = screen
         apps = AppIcons.inDock()
         setup = FightSetup.last()
         let overlay = FightOverlay(on: screen), panel = FightWindow(covering: screen, above: 2), controls = FightControls(maps: FightKeyStore.maps)
@@ -155,6 +157,7 @@ final class FightGame {
         controls?.stop()
         session?.isPaused = true
         overlay?.close()
+        slide.finish()
         panel?.orderOut(nil)
         panel?.close()
         (overlay, panel, session, controls, run) = (nil, nil, nil, nil, nil)
@@ -256,6 +259,11 @@ final class FightGame {
     private func present(_ session: FightSession) {
         self.session?.isPaused = true
         self.session = session
+        session.onStrain = { [weak self] way in
+            guard let self, let window = self.overlay?.window, let panel = self.panel, self.step == .fighting else { return false }
+            return self.slide.prepare(way, keeping: [window, panel])
+        }
+        session.onBreak = { [weak self] way in self?.slide.go(way) }
         overlay?.show(session)
     }
 

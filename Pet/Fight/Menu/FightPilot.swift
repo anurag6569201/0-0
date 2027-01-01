@@ -10,7 +10,8 @@ import SwiftUI
 ///
 ///     Pet --fight-pilot <what> --into <folder> [--code ABCDE] [--boss inbox] [--a jackie] [--b ninja]
 ///
-/// `what` is one of solo, together, arcade, boss, training, ghost, watch, host, join, pet.
+/// `what` is one of solo, together, arcade, boss, training, ghost, watch, host, join, pet, edge. The last one is the only one that takes the focus and
+/// moves the real desktops, over and back again.
 final class FightPilot {
     private let game = FightGame.shared
     private let what: String
@@ -143,6 +144,15 @@ final class FightPilot {
         KickSounds.isSilent = true
         FightWindow.seemsKey = true
         game.isQuiet = true
+        if what == "edge" {
+            // It needs the focus for a few seconds, so nobody may be working here right now. Until then it shows nothing.
+            func idle() -> Double { [CGEventType.keyDown, .mouseMoved, .leftMouseDown, .scrollWheel].map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }.min() ?? 0 }
+            let asked = CACurrentMediaTime()
+            while idle() < 25 {
+                guard CACurrentMediaTime() - asked < 420 else { return expect(false, "somebody is working here, so this was left out") }
+                await rest(1)
+            }
+        }
         if what == "pet" { await withPet(); return end() }
         // Without this nobody is told what is in the menus.
         for name in ["AXEnhancedUserInterface", "AXManualAccessibility"] { NSApp.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: name)) }
@@ -171,6 +181,7 @@ final class FightPilot {
         case "training": await training()
         case "ghost": await ghost()
         case "watch": await watch()
+        case "edge": await edge()
         case "host", "join": await online(code)
         default: say("does not know \(what)")
         }
@@ -388,6 +399,65 @@ final class FightPilot {
         await wait("pause") { game.step == .paused }
         await press("End This Fight")
         await wait("lobby again") { game.step == .lobby && !game.isStaging }
+    }
+
+    /// Through the edge on to the next real desktop, and back through the other one.
+    private func edge() async {
+        await press("Training")
+        await rest(0.4)
+        await press("Train")
+        await wait("the bell", upTo: 15) { if case .fighting = game.session?.state.phase { true } else { false } }
+        let home = game.slide.shown, meter = FrameMeter()
+        FightWindow.seemsKey = false
+        NSApp.activate(ignoringOtherApps: true)
+        game.overlay?.window.makeKey()
+        await rest(0.6)
+        expect(NSApp.isActive, "the game has the focus")
+        guard NSApp.isActive else { return }
+        game.session?.measure = meter
+        for side in 0..<2 {
+            guard NSApp.isActive else { return expect(false, "somebody took the focus, so the rest was left out") }
+            let start = game.slide.shown
+            // Somebody who sways can be missed.
+            for _ in 0..<5 where game.session?.state.arena.breach == nil {
+                game.session?.change { $0.arena.hasBroken = false; $0.rehearse(by: side) }
+                let since = CACurrentMediaTime()
+                while game.session?.state.arena.breach == nil, CACurrentMediaTime() - since < 1.3 { await rest(0.005) }
+            }
+            await wait("the edge breaks", upTo: 6) { game.session?.state.arena.breach?.stage == .burst }
+            let broke = CACurrentMediaTime()
+            await wait("the next desktop comes in", upTo: 2) { game.session?.state.arena.breach?.stage == .pan }
+            if side == 0 { await shoot("pan") }
+            await wait("the real one has changed", upTo: 2) { game.slide.shown != start }
+            say(String(format: "%.2f s after the break, the picture takes 0.44", CACurrentMediaTime() - broke))
+            expect(game.session?.stage.edge.isReal == true, "no made-up desktop")
+            await rest(0.5)
+            await shoot("landing-\(side)")
+            await wait("both are there", upTo: 8) { game.session?.state.arena.breach == nil }
+            await shoot("after-\(side)")
+            let seen = (CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]])?.contains { $0[kCGWindowNumber as String] as? Int == game.overlay?.window.windowNumber } ?? false
+            expect(seen, "the fight is still in the picture")
+            if side == 0 {
+                await tap(53)
+                await wait("pause") { game.step == .paused }
+                await rest(0.3)
+                let order = ((CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]) ?? []).compactMap { $0[kCGWindowNumber as String] as? Int }
+                let menu = game.panel.flatMap { order.firstIndex(of: $0.windowNumber) }, fight = game.overlay.flatMap { order.firstIndex(of: $0.window.windowNumber) }
+                expect(menu ?? 99 < fight ?? -1, "the menu is in front of the fight")
+                await press("Go On")
+                await wait("back in the fight") { game.step == .fighting }
+            }
+            let x = game.session?.state.fighters[0].root.z ?? 0
+            hold(side == 0 ? .right : .left)
+            await rest(0.5)
+            hold([])
+            expect(abs((game.session?.state.fighters[0].root.z ?? 0) - x) > 8, "the keys still work")
+            await rest(0.5)
+        }
+        say(meter.report())
+        game.close()
+        await rest(1.8)
+        expect(game.slide.shown == home, "closed, and back where it began")
     }
 
     private func watch() async {

@@ -60,8 +60,8 @@ final class ArenaView {
 
     /// Shows one of everything these two can bring along, too small to be seen. The graphics card prepares each kind of thing the
     /// first time it is drawn, and in the middle of a fight that would hold up the picture.
-    func warmUp() {
-        var shapes: [SCNGeometry] = []
+    func warmUp(with others: [SCNGeometry] = []) {
+        var shapes = others
         func add(_ node: SCNNode) { node.enumerateHierarchy { one, _ in if let shape = one.geometry { shapes.append(shape) } } }
         let brought = Set(loadouts.flatMap { $0.slots.map(\.power) }), powers = Set(loadouts.map(\.power))
         for loadout in loadouts { for slot in loadout.slots {

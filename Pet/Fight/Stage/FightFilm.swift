@@ -43,6 +43,7 @@ enum FightFilm {
         var time = start, log: [String] = [], seen = -1
         for frame in 0..<Int(seconds * 60) {
             time += 1.0 / 60
+            if frame == 100, let at = CommandLine.arguments.firstIndex(of: "--break") { for i in 0..<2 { session.setPlayer(i, .dummy([])) }; session.change { $0.rehearse(by: CommandLine.arguments[at + 1] == "1" ? 1 : 0) } }
             let picture = renderer.snapshot(atTime: time, with: pixels, antialiasingMode: .multisampling4X), match = session.state
             if match.ticks != seen {
                 seen = match.ticks

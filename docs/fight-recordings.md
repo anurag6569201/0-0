@@ -54,6 +54,8 @@ The game also runs while some of these are missing. Something simpler stands in 
 | `zombie-kick.dae` | Zombie Thrust Kick With Rear Foot |
 | `stomp.dae` | Hard Floor Stomp |
 
+The leap through a broken edge is the jump the pet uses, `transition/jump-over.dae`.
+
 ## Being hit and getting up
 
 | File | Description on Mixamo |

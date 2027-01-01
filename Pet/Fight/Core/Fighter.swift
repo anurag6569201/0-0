@@ -541,6 +541,21 @@ nonisolated struct Fighter: Sendable {
         return true
     }
 
+    /// Seconds until the body is on the floor.
+    var landsIn: Float {
+        guard case .dropping(let kind, _, _) = state, let fall = kit.parts[.drop(kind)]?.fall else { return 0 }
+        return (flight?.lasts ?? fall.lands) - time
+    }
+
+    /// Everything about where it is goes along, when the whole picture moves. `way` is on screen.
+    mutating func moveAlong(by way: Float) {
+        let along = simd_float3(0, 0, facing * way)
+        root += along
+        rootBefore += along
+        footing.shift(by: along)
+        history.removeAll()
+    }
+
     mutating func lose() {
         // Finishes going down first.
         if case .dropping = state { isLost = true; return }

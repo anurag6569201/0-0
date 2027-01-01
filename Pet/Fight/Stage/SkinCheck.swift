@@ -243,7 +243,7 @@ nonisolated enum SkinCheck {
                 for tick in 0..<1500 {
                     match.tick([one.buttons(for: 0, in: match), two.buttons(for: 1, in: match)])
                     guard match.ticks > 90 else { continue }
-                    let plain = match.fighters.map(FighterPicture.init), scene = stage?.settle(plain, things: match.arena.things, deltaTime: Match.step * match.pace), pictures = scene?.pictures ?? plain
+                    let plain = match.fighters.map { [shift = match.shift] in FighterPicture($0, shift: shift) }, scene = stage?.settle(plain, things: match.arena.things, deltaTime: Match.step * match.pace), pictures = scene?.pictures ?? plain
                     guard tick % 7 == 0 else { continue }
                     let moments = [moment(skins[a], pictures[0], everyone[a].rig), moment(skins[b], pictures[1], everyone[b].rig)]
                     tally.moments += 1
@@ -288,7 +288,7 @@ nonisolated enum SkinCheck {
                 for _ in 0..<1500 {
                     match.tick([one.buttons(for: 0, in: match), two.buttons(for: 1, in: match)])
                     guard match.ticks > 90, match.phase == .fighting else { continue }
-                    let plain = match.fighters.map(FighterPicture.init), start = ProcessInfo.processInfo.systemUptime
+                    let plain = match.fighters.map { [shift = match.shift] in FighterPicture($0, shift: shift) }, start = ProcessInfo.processInfo.systemUptime
                     stage.story = []
                     let solid = stage.settle(plain, things: match.arena.things, deltaTime: Match.step * match.pace).pictures
                     found.time += ProcessInfo.processInfo.systemUptime - start
@@ -339,7 +339,7 @@ nonisolated enum SkinCheck {
             while match.ticks < to {
                 match.tick([one.buttons(for: 0, in: match), two.buttons(for: 1, in: match)])
                 guard match.ticks > 90 else { continue }
-                let plain = match.fighters.map(FighterPicture.init)
+                let plain = match.fighters.map { [shift = match.shift] in FighterPicture($0, shift: shift) }
                 stage.story = []
                 let solid = stage.settle(plain, things: match.arena.things, deltaTime: Match.step * match.pace).pictures
                 guard match.ticks >= from else { continue }
@@ -365,7 +365,7 @@ nonisolated enum SkinCheck {
             while match.ticks < last {
                 match.tick([one.buttons(for: 0, in: match), two.buttons(for: 1, in: match)])
                 guard match.ticks > 90 else { continue }
-                let plain = match.fighters.map(FighterPicture.init), solid = stage.settle(plain, things: match.arena.things, deltaTime: Match.step * match.pace).pictures
+                let plain = match.fighters.map { [shift = match.shift] in FighterPicture($0, shift: shift) }, solid = stage.settle(plain, things: match.arena.things, deltaTime: Match.step * match.pace).pictures
                 if ticks.contains(match.ticks) { moments.append((match.ticks, plain, solid, match.fighters.map(\.summary).joined(separator: " | "))) }
             }
         }

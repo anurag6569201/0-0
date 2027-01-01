@@ -135,6 +135,7 @@ nonisolated struct MotionLibrary: Sendable {
         case riseFromFront = "falling/after-falling-standing1.dae"
         case riseFromBack = "stable-states/standing-up-down.dae"
         case walk = "running/normal-walking.dae"
+        case leap = "transition/jump-over.dae"
         case run = "running/slow-run.dae"
         // On guard.
         case gingaSway = "dance/Capoeira Pack/ginga variation 3.dae"

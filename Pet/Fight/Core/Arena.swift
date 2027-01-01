@@ -55,6 +55,13 @@ nonisolated struct Arena: Sendable {
 
     var things: [Thing] = []
     var rings: [Ring] = []
+    /// How badly the left and the right edge are cracked. Two is as far as it goes without breaking.
+    var cracks = [0, 0]
+    var breach: Breach?
+    /// The edge that has a hole in it: 1 is the right one.
+    var hole: Float?
+    /// Only once in a round.
+    var hasBroken = false
     var drops: [Drop] = []
     var boards: [Board] = []
     var flyers: [Flyer] = []

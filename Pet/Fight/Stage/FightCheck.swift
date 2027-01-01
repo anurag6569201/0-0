@@ -18,7 +18,7 @@ nonisolated enum FightCheck {
         let everyone = Figure.all.filter(\.isInstalled).compactMap { FighterKit($0, library: library) }
         guard everyone.count == Figure.all.count else { print("FAIL only \(everyone.count) of \(Figure.all.count) characters are there"); return false }
         var parts: [(name: String, run: @Sendable () async -> [Line])] = [
-            ("reach", { await reach(everyone) }), ("motion", { await motion(everyone) }), ("look", { await look(everyone) }), ("falls", { await RoomyThread.result { falls(everyone) } }), ("flights", { await flights(everyone) }), ("floor", { await floor(everyone) }), ("stomp", { await RoomyThread.result { stomp(everyone) } }), ("joints", { await joints(everyone) }), ("solid", { await solid(everyone) }), ("sides", { await sides(everyone) }), ("balance", { await balance(everyone, games: games) }), ("ladder", { await ladder(everyone) }),
+            ("reach", { await reach(everyone) }), ("motion", { await motion(everyone) }), ("look", { await look(everyone) }), ("falls", { await RoomyThread.result { falls(everyone) } }), ("flights", { await flights(everyone) }), ("floor", { await floor(everyone) }), ("stomp", { await RoomyThread.result { stomp(everyone) } }), ("edge", { await edge(everyone) }), ("joints", { await joints(everyone) }), ("solid", { await solid(everyone) }), ("sides", { await sides(everyone) }), ("balance", { await balance(everyone, games: games) }), ("ladder", { await ladder(everyone) }),
             ("bosses", { await bosses(everyone, games: games * 2) }), ("same", { await RoomyThread.result { same(everyone) } }), ("duel", { await RoomyThread.result { duel(everyone) } }),
             ("ghost", { await RoomyThread.result { ghost(everyone) } }), ("powers", { await RoomyThread.result { powers(everyone) } }),
             ("training", { await RoomyThread.result { training(everyone) } }),
@@ -139,7 +139,10 @@ nonisolated enum FightCheck {
                 // Only the spot on the floor counts, because a heel may lift.
                 func seen(_ place: simd_float3) -> simd_float2 { simd_float2(place.x, -200) * 1255 / (1255 - place.z) }
                 for _ in 0..<1500 {
+                    let was = match.arena.breach
                     match.tick(hands.next())
+                    // On the way to the next desktop somebody is out of the picture, and `edge` looks at that.
+                    if was != nil || match.arena.breach != nil { last = match.fighters; before = last; continue }
                     for i in 0..<2 {
                         let b = before[i], c = match.fighters[i], hips = c.outside(c.body.place(.hips))
                         if !hips.x.isFinite || !hips.y.isFinite || !hips.z.isFinite { worst.isSound = false }
@@ -217,6 +220,60 @@ nonisolated enum FightCheck {
             return await group.reduce(into: SIMD4<Int>.zero) { $0 = $0 &+ $1 }
         }.parts
         return [Line(isGood: Double(under) < 0.01 * Double(seen) && Double(still) > 0.9 * Double(loose), text: String(format: "nobody stands in what lies on the floor: %.1f%% of the time, and things lie still for %.0f%% of it", 100 * Double(under) / Double(max(seen, 1)), 100 * Double(still) / Double(max(loose, 1))))]
+    }
+
+    /// Everybody kicks everybody else through both edges, and then plays on. And how often it happens in real rounds.
+    private static func edge(_ everyone: [FighterKit]) async -> [Line] {
+        struct Found: Sendable { var tries = 0, through = 0, over = 0, long: Float = 0, off: Float = 0, hips: Float = 0, joint: Float = 0, hipsWhen = "", isIn = 0, rounds = 0, breaks = 0 }
+        let all = await withTaskGroup(of: Found.self) { group in
+            for a in everyone.indices { for b in everyone.indices { group.addTask { await RoomyThread.result {
+                var found = Found()
+                for i in 0..<2 {
+                    var match = Match([everyone[a], everyone[b]], rules: Match.Rules(width: 615), sway: 0), began: Int?, last = match.fighters.map { $0.onScreen($0.outside($0.body.place(.hips))).x }, high = [Float(0), 0], limbs: [[simd_float3]]?
+                    match.stage(distance: 200)
+                    found.tries += 1
+                    for tick in 0..<700 {
+                        if tick == 20 { match.rehearse(by: i) }
+                        match.tick([[], []])
+                        let isOn = match.arena.breach != nil
+                        if isOn, began == nil { began = tick; found.through += 1 }
+                        let now = match.fighters.map { $0.onScreen($0.outside($0.body.place(.hips))).x - match.shift }, heights = match.fighters.map { $0.body.place(.hips).y }
+                        // The picture moves on by itself while the next desktop comes in. Apart from that nobody jumps.
+                        if let breach = match.arena.breach, breach.stage != .pan, breach.clock > 0.02, tick > 30 { for n in 0..<2 where !(breach.stage == .entrance && breach.clock < 0.05) {
+                            let step = max(abs(now[n] - last[n]), abs(heights[n] - high[n]))
+                            if step > found.hips { (found.hips, found.hipsWhen) = (step, "\(match.fighters[n].kit.figure.id) in \(breach.stage): \(match.fighters[n].summary)") }
+                        } }
+                        let spots = match.fighters.map { one in Self.jointsThatJump.map { one.outside(one.body.place($0)) - one.outside(one.body.place(.hips)) } }
+                        if isOn, let breach = match.arena.breach, breach.clock > 0.06, let old = limbs { for n in 0..<2 { for k in spots[n].indices { found.joint = max(found.joint, simd_distance(spots[n][k], old[n][k])) } } }
+                        limbs = spots
+                        (last, high) = (now, heights)
+                        if let start = began, !isOn {
+                            found.over += 1
+                            found.long = max(found.long, Float(tick - start) / 60)
+                            if match.fighters.allSatisfy({ abs($0.onScreen($0.root).x) < 307 && !$0.isDown }) { found.isIn += 1 }
+                            began = .max
+                            break
+                        }
+                    }
+                }
+                var match = Match([everyone[a], everyone[b]], rules: Match.Rules(wins: 2, width: 615)), one = Brain(.hard, seed: UInt64(a * 10 + b + 3)), two = Brain(.hard, seed: UInt64(a * 10 + b + 73))
+                for _ in 0..<9000 {
+                    if case .over = match.phase { break }
+                    match.tick([one.buttons(for: 0, in: match), two.buttons(for: 1, in: match)])
+                    if match.events.contains(where: { if case .edgeBreaks = $0.kind { true } else { false } }) { found.breaks += 1 }
+                }
+                found.rounds = match.round
+                return found
+            } } } }
+            return await group.reduce(into: [Found]()) { $0.append($1) }
+        }
+        func sum(_ path: KeyPath<Found, Int>) -> Int { all.map { $0[keyPath: path] }.reduce(0, +) }
+        let worst = all.max { $0.hips < $1.hips }!, tries = sum(\.tries), often = 100 * Double(sum(\.breaks)) / Double(max(sum(\.rounds), 1))
+        return [
+            Line(isGood: sum(\.through) == tries && sum(\.over) == tries && sum(\.isIn) == tries, text: String(format: "a kick goes through the edge, and both are on the next desktop: %d of %d, %d end, %d stand inside, %.1f s at most", sum(\.through), tries, sum(\.over), sum(\.isIn), all.map(\.long).max() ?? 0)),
+            Line(isGood: worst.hips < 16 && all.allSatisfy { $0.joint < 42 }, text: String(format: "nobody jumps on the way there: %.1f cm in one step at most (%@), and %.0f for a hand or a foot", worst.hips, worst.hipsWhen, all.map(\.joint).max() ?? 0)),
+            Line(isGood: (4...40).contains(often), text: String(format: "it stays something special: in %.0f%% of %d rounds", often, sum(\.rounds))),
+        ]
     }
 
     /// Everybody stomps and chooses every one of their apps in turn.

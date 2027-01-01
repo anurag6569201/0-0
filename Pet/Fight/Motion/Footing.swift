@@ -16,7 +16,7 @@ nonisolated struct Footing: Sendable {
 
     struct Foot: Sendable {
         fileprivate struct Step: Sendable {
-            let from: Goal
+            var from: Goal
             let length: Float
             let height: Float
             /// Comes down from a kick that was cut short.
@@ -202,7 +202,10 @@ nonisolated struct Footing: Sendable {
 
     /// Moves the spots along, when the whole fight is moved.
     mutating func shift(by way: simd_float3) {
-        left.now.ball += way
-        right.now.ball += way
+        for side in Side.allCases {
+            self[side].now.ball += way
+            self[side].step?.from.ball += way
+            self[side].step?.target? += way
+        }
     }
 }
