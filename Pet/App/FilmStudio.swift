@@ -101,6 +101,90 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
             }
             return true
         }
+        if let folder = value("--clips") {
+            let figure = Figure.all.first { $0.id == value("--figure") } ?? .jackie
+            Task {
+                await ClipSheets.run(
+                    into: URL(fileURLWithPath: folder, isDirectory: true), only: (value("--only") ?? "").split(separator: ",").map(String.init),
+                    figure: figure, steps: value("--steps").flatMap(Int.init) ?? 14
+                )
+                NSApp.terminate(nil)
+            }
+            return true
+        }
+        if let name = value("--fightlab") {
+            func figure(_ option: String, _ usual: Figure) -> Figure { Figure.all.first { $0.id == value(option) } ?? usual }
+            Task {
+                await FightLab.run(
+                    name, into: URL(fileURLWithPath: value("--into") ?? "/tmp", isDirectory: true), figure("--a", .jackie), figure("--b", .aj),
+                    only: (value("--only") ?? "").split(separator: ",").map(String.init)
+                )
+                NSApp.terminate(nil)
+            }
+            return true
+        }
+        if let folder = value("--fight-stills") {
+            func figure(_ option: String, _ usual: Figure) -> Figure { Figure.all.first { $0.id == value(option) } ?? usual }
+            let background = value("--background").flatMap { NSImage(contentsOfFile: $0)?.cgImage(forProposedRect: nil, context: nil, hints: nil) }
+            Task {
+                await FightStills.run(
+                    into: URL(fileURLWithPath: folder, isDirectory: true), figure("--a", .jackie), figure("--b", .ninja),
+                    at: (value("--at") ?? "60,200").split(separator: ",").compactMap { Int($0) }, background: background, measures: arguments.contains("--gpu")
+                )
+                NSApp.terminate(nil)
+            }
+            return true
+        }
+        if let folder = value("--power-stills") {
+            func figure(_ option: String, _ usual: Figure) -> Figure { Figure.all.first { $0.id == value(option) } ?? usual }
+            Task {
+                await FightStills.powers(
+                    into: URL(fileURLWithPath: folder, isDirectory: true), figure("--a", .jackie), figure("--b", .ninja), only: (value("--only") ?? "").split(separator: ",").map(String.init)
+                )
+                NSApp.terminate(nil)
+            }
+            return true
+        }
+        if let file = value("--fight-film") {
+            func figure(_ option: String, _ usual: Figure) -> Figure { Figure.all.first { $0.id == value(option) } ?? usual }
+            Task {
+                await FightFilm.run(
+                    into: URL(fileURLWithPath: file), figure("--a", .jackie), figure("--b", .ninja), seconds: value("--seconds").flatMap(Double.init) ?? 16, seed: value("--seed").flatMap(UInt64.init) ?? 5,
+                    skill: Brain.Skill.allCases.first { $0.name.lowercased() == value("--skill") } ?? .hard, hasApps: !arguments.contains("--plain")
+                )
+                NSApp.terminate(nil)
+            }
+            return true
+        }
+        if arguments.contains("--check-fight") {
+            Task { exit(await FightCheck.run(games: value("--check-fight").flatMap(Int.init) ?? 8) ? 0 : 1) }
+            return true
+        }
+        if let what = value("--fight-pilot") {
+            // For this one the pet has to be there too.
+            let needsPet = what == "pet"
+            Task {
+                if needsPet { try? await Task.sleep(for: .seconds(4)) }
+                await FightPilot(what, into: URL(fileURLWithPath: value("--into") ?? "/tmp", isDirectory: true)).run(a: value("--a"), b: value("--b"), code: value("--code") ?? "QX7KM", boss: value("--boss").flatMap(Boss.init))
+                NSApp.terminate(nil)
+            }
+            return !needsPet
+        }
+        if let folder = value("--menu-stills") {
+            Task {
+                await MenuStills.run(into: URL(fileURLWithPath: folder, isDirectory: true), only: (value("--only") ?? "").split(separator: ",").map(String.init))
+                NSApp.terminate(nil)
+            }
+            return true
+        }
+        if let name = value("--lab") {
+            let figure = Figure.all.first { $0.id == value("--figure") } ?? .jackie
+            Task {
+                await MotionLab.run(name, into: URL(fileURLWithPath: value("--into") ?? "/tmp", isDirectory: true), figure: figure)
+                NSApp.terminate(nil)
+            }
+            return true
+        }
         if arguments.contains("--solid") {
             let figures = value("--figure").map { id in Figure.all.filter { $0.id == id } } ?? Figure.all
             Task {
@@ -500,7 +584,7 @@ final class FilmStudio: NSObject, SCNSceneRendererDelegate {
 }
 
 /// Renders frames into a texture and asks the graphics card how long each one took.
-private final class GraphicsMeter {
+final class GraphicsMeter {
     private let queue: MTLCommandQueue
     private let pass = MTLRenderPassDescriptor()
     private let size: CGSize

@@ -1,0 +1,5 @@
+The sounds in Pet/Fight/Sounds were put together by Tools/sounds/make.py from these recordings. Their makers gave them away
+under Creative Commons Zero, so anybody may use them for anything: http://creativecommons.org/publicdomain/zero/1.0/
+
+37 hits/punches, from OpenGameArt: https://opengameart.org/content/37-hitspunches
+Impact Sounds, RPG Audio and Voiceover Pack: Fighter, by Kenney: https://kenney.nl

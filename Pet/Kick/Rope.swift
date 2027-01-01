@@ -51,6 +51,22 @@ final class Rope {
 
     private var nodes: [SCNNode] { [mainNode, tailNode, mainShadow, tailShadow, hook, coil] }
 
+    /// The climber's weight keeps the line above the hands taut. Let the
+    /// free end swing from the waist so changing grips doesn't whip it up.
+    func climb(anchor: CGPoint, top: CGPoint, bottom: CGPoint, waist: CGPoint, depth: CGFloat, deltaTime: CGFloat) {
+        tail.update(start: waist, end: nil, gravity: KickPlan.gravity(scale: scale), floor: 2.5, deltaTime: deltaTime)
+        let fraction = min(1, 24 * scale / max(anchor.y - top.y, 1))
+        let above = CGPoint(x: top.x + (anchor.x - top.x) * fraction, y: top.y + (anchor.y - top.y) * fraction)
+        let path = Array(tail.points.reversed()) + [bottom, top, above, anchor]
+        mainNode.geometry = Self.ribbon(path, width: Self.width, material: material)
+        mainShadow.geometry = Self.ribbon(path, width: 17, material: shade)
+        let shift = PetLighting.shadowShift(depth: depth)
+        mainNode.position.z = depth
+        mainShadow.position = SCNVector3(shift.dx, shift.dy, PetLighting.wallDepth)
+        hook.position = SCNVector3(anchor.x, anchor.y, depth)
+        coil.isHidden = true
+    }
+
     /// Call once the hands are where they belong for this frame. `hands` is nil after the pet has let go, and
     /// `depth` is how far in front of the desktop the rope is.
     /// `coilLeft` is how much of the coil in the other hand has not run out yet, from 0 to 1.

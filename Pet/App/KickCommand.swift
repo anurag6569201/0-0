@@ -3,7 +3,7 @@ import AppKit
 /// Handles "Kick the Front Window", including asking for the permissions it needs.
 enum KickCommand {
     static func run() {
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let screen = PetController.shared.activeScreen
         guard AXIsProcessTrusted() else {
             explainAccessibility()
             return

@@ -38,7 +38,7 @@ enum AnimationHelper {
     }
 
     /// Loads a `.dae` animation scene from `Assets.scnassets` (handling spaces in filenames).
-    static func loadAnimationScene(from fileName: String) -> SCNScene? {
+    nonisolated static func loadAnimationScene(from fileName: String) -> SCNScene? {
         SCNScene(named: "Assets.scnassets/\(fileName)") ?? loadSceneFromBundle(fileName)
     }
 
@@ -159,7 +159,7 @@ enum AnimationHelper {
     }
 
     /// URL-based loader for paths that contain spaces or other special characters.
-    private static func loadSceneFromBundle(_ fileName: String) -> SCNScene? {
+    private nonisolated static func loadSceneFromBundle(_ fileName: String) -> SCNScene? {
         let pathComponents = fileName.components(separatedBy: "/")
         guard let lastComponent = pathComponents.last else { return nil }
 

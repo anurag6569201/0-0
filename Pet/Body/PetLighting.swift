@@ -104,7 +104,7 @@ final class PetLighting {
     }
 
     /// A bright room: soft light from above and in front, and a little warmth coming up from the floor.
-    private static func studio() -> CGImage {
+    static func studio() -> CGImage {
         let width = 512, height = 256
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         let context = CGContext(

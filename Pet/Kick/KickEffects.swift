@@ -17,10 +17,11 @@ final class KickEffects {
     private var puffs: [Puff] = []
     private let puffMaterial = KickArtwork.sprite(KickArtwork.puff())
 
-    init(scene: SCNScene) {
+    /// Once the graphics card has seen everything, other scenes can do without the samples.
+    init(scene: SCNScene, showsSamples: Bool = true) {
         self.scene = scene
         debris = Debris(scene: scene)
-        prepareGraphics()
+        if showsSamples { prepareGraphics() }
     }
 
     /// Shows every kind of thing once, too small to see. The graphics card prepares each kind the first time it

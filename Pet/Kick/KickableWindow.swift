@@ -34,14 +34,22 @@ final class KickableWindow {
 
     enum Failure: Error { case noWindow, cannotMove }
 
+    private nonisolated struct Still: WindowMoving {
+        var onMove: @Sendable () -> Void = {}
+        func move(to position: CGPoint) { onMove() }
+        func minimize() -> Bool { true }
+    }
+
+    /// Only the picture of a window. Whatever happens to it, no window of any app is touched.
+    static func likeness(id: Int, frame: CGRect, picture: CGImage, screen: CGSize) -> KickableWindow {
+        KickableWindow(
+            id: id, appName: "", frame: frame, picture: picture, order: [], hidingPlace: .zero, dockSpot: CGPoint(x: screen.width * 0.7, y: screen.height + 20), mover: Still()
+        )
+    }
+
     #if DEBUG
     /// A window that exists only on film.
     static func prop(id: Int, frame: CGRect, picture: CGImage, screen: CGSize, onMove: @escaping @Sendable () -> Void) -> KickableWindow {
-        nonisolated struct Still: WindowMoving {
-            let onMove: @Sendable () -> Void
-            func move(to position: CGPoint) { onMove() }
-            func minimize() -> Bool { true }
-        }
         return KickableWindow(
             id: id, appName: "prop", frame: frame, picture: picture, order: [(id, frame)], hidingPlace: .zero,
             dockSpot: CGPoint(x: screen.width * 0.7, y: screen.height + 20), mover: Still(onMove: onMove)

@@ -28,7 +28,9 @@ class PetController {
     private var lighting: PetLighting?
     private var footPlanter: FootPlanter?
     private var cast: Cast?
-    private var solidBody: SolidBody?
+    private var solidBody: PetSolid?
+    /// Who it is being measured for.
+    private var solidFigure: Figure?
     private var firstSoles: [(bone: SCNNode, localSolePoint: SCNVector3)] = []
     private var wantedSize: CGFloat = 1
     private var gaze: Gaze?
@@ -79,6 +81,7 @@ class PetController {
     private var ropeClimbSlipPauseUntil: TimeInterval = 0
     private var petDropStartY: CGFloat = 0
     private var petDropElapsed: TimeInterval = 0
+    private var petDropDuration: TimeInterval = 0
     private var petDropIsFallingPhase: Bool = false
 
     // Thread-safe display screen & mouse snapshots so SceneKit's render thread never calls AppKit (`NSScreen.screens` / `NSEvent.mouseLocation`)
@@ -156,7 +159,7 @@ class PetController {
     var isMouseInBubbleZone: Bool { isMouseInAttentionZone }
 
     // Pet drop (summon from menu: drop from center top, then stand)
-    private var isPetDropInProgress = false
+    private(set) var isPetDropInProgress = false
     private var petDropFallingPlayers: [SCNAnimationPlayer] = []
     private var petDropStandingPlayers: [SCNAnimationPlayer] = []
 
@@ -375,19 +378,16 @@ class PetController {
     var activeDesktopIndex: Int = 0
     /// Desktop index that the overlay camera is currently viewing (used by follower panels).
     private(set) var cameraDesktopIndex: Int = 0
-    /// True while AppDelegate advances the simulation after a Space switch and the
-    /// screen-sized overlay remains parked on its previous Space.
-    private(set) var isSpaceTraversalSimulationActive = false
     /// Active cross-display departure geometry while the pet is running/climbing/dropping to the source monitor's bezel.
     private(set) var crossDisplayDepartureGeometry: DisplayTraversalGeometry?
     /// Active cross-display entry geometry while the pet is emerging from the destination monitor's bezel.
     private(set) var crossDisplayEntryGeometry: DisplayTraversalGeometry?
-    /// True while the pet is sprinting into a newly switched Space on the same display
-    /// (keeps `fastRunAnimation` active across the destination desktop until reaching the cursor).
+    /// Until the pet has reached its destination and braked on the new Desktop.
     private(set) var isCompletingSpaceSprint = false
     private var spaceSprintSpeedBoost: CGFloat = 1.0
     /// True while the pet is climbing vertically up to an upper display's bottom bezel (`.above` seam).
     private(set) var isClimbingToUpperDisplay = false
+    private var displayRope: Rope?
     /// True while the pet is dropping through a lower display's top bezel (`.below` seam).
     private(set) var isDroppingThroughBottomSeam = false
     /// True while wall-climbing up the bezel to reach an elevated "half-up" display.
@@ -429,7 +429,7 @@ class PetController {
             && !isPlayingSitDown
             && !isStandingUp
             && !isPlayingWallSitTransition
-            && !isSpaceTraversalSimulationActive
+            && !isCompletingSpaceSprint && crossDisplayDepartureGeometry == nil
     }
 
     var isVisible: Bool { !characterNode.isHidden }
@@ -608,6 +608,7 @@ class PetController {
     #if DEBUG
     /// Stands in for the cursor while filming without a screen.
     var stageCursor: CGPoint?
+    var stageScreenFrames: [CGRect]?
     var kickPhaseName: String { "\(kickPhase)" }
     var footStates: String { footPlanter?.states ?? "" }
     func perch(on window: MacPetWindow, x: CGFloat) {
@@ -657,6 +658,9 @@ class PetController {
     }
 
     private func cachedScreenFramesSnapshot() -> [CGRect] {
+        #if DEBUG
+        if let stageScreenFrames { return stageScreenFrames }
+        #endif
         screenCacheLock.lock()
         let frames = cachedScreens.map(\.frame)
         screenCacheLock.unlock()
@@ -813,6 +817,7 @@ class PetController {
             let isGroundedState = !isFalling
                 && !isClimbing
                 && !isClimbingRope
+                && !isClimbingToElevatedDisplay
                 && !isPetDropInProgress
                 && !isOffTheGround
                 && !isWallSitting
@@ -939,15 +944,32 @@ class PetController {
         if canChangeSize { PetConfig.figureSize = wantedSize }
         soleSamples = firstSoles.map { ($0.bone, cast.pointOnFloor(below: $0.bone, of: figure) ?? $0.localSolePoint) }
         footPlanter = FootPlanter(body: characterVisualNode, soles: soleSamples)
-        solidBody = cast.solid(figure)
+        makeSolid(figure)
+    }
+
+    /// Measures how much room a body takes up, which takes a moment the first time, and keeps arms and legs out of it from then on.
+    private func makeSolid(_ figure: Figure) {
         #if DEBUG
         // To see what it does.
-        if CommandLine.arguments.contains("--ghost") { solidBody = nil }
+        if CommandLine.arguments.contains("--ghost") { return }
         #endif
+        solidBody = nil
+        solidFigure = figure
+        Task.detached(priority: .userInitiated) {
+            if let rig = MotionLoader.rig(for: figure) { _ = Flesh.of(figure, rig) }
+            await MainActor.run { [weak self] in
+                // Somebody else may be on stage by now.
+                guard let self, solidFigure == figure else { return }
+                solidBody = PetSolid(figure, skeleton: characterVisualNode)
+            }
+        }
     }
 
     /// A kick or a climb is worked out for one size, so another size has to wait until it is over.
-    private var canChangeSize: Bool { !isKicking && !isClimbing && !isClimbingRope && !isJumping && !isFalling }
+    private var canChangeSize: Bool {
+        !isKicking && !isClimbing && !isClimbingRope && !isJumping && !isFalling
+            && crossDisplayDepartureGeometry == nil && !isPetDropInProgress
+    }
 
     /// Grows or shrinks when that had to wait.
     private func settleSize(deltaTime: CGFloat) {
@@ -988,6 +1010,7 @@ class PetController {
             mark: kickReach, scale: scaleFactor, isGrounded: feetAreDown
         ), deltaTime: frameDelta)
         handleRope(scaleFactor: scaleFactor)
+        if isClimbingToUpperDisplay { updateDisplayRope(scale: scaleFactor) }
         let wardrobe = Wardrobe.shared, feet = characterNode.position.y
         wardrobe.advance(deltaTime: frameDelta, feet: feet, head: feet + 186 * characterNode.scale.x)
         // Looks down at the new clothes.
@@ -997,9 +1020,10 @@ class PetController {
         solidBody?.apply(
             scale: Float(scaleFactor),
             isHolding: ropeWork != nil || !handsAreFree || [.twirling, .throwingHook, .reelingIn, .pulling].contains(kickPhase),
-            floor: feetAreDown ? Float(position.y) : nil, keepsFeet: kickReach != nil, deltaTime: frameDelta
+            floor: feetAreDown || kickPhase == .landing ? Float(position.y) : nil, keepsFeet: kickReach != nil, deltaTime: frameDelta
         )
         wardrobe.flow(scale: characterNode.scale.x, floor: feet, deltaTime: frameDelta)
+        cast?.strands?.sway(deltaTime: abs(moved) > 90 ? nil : Float(frameDelta), floor: Float(feet), isShown: true)
         if let hips = cachedHipsNode?.presentation.worldPosition, hips.y.isFinite {
             hipsHeight = (hips.y - position.y) / scaleFactor
         }
@@ -1087,98 +1111,178 @@ class PetController {
         characterNode.position.x = max(minX, min(characterNode.position.x, maxX))
     }
 
-    /// Starts Phase 1 of cross-display travel: the pet remains visible on the source display,
-    /// descends from any window support, and travels to the physical bezel (`geometry.departureX`/`departureY`).
+    /// Pause at the transfer point until AppKit has moved both cameras. In
+    /// particular, never start a second fall while waiting for the main queue.
+    private var awaitingDisplayHandoff = false
+
+    /// On a Space switch the camera arrives before the pet. A physical display
+    /// beyond this edge would otherwise show the pet on the previous Desktop.
+    func canDepart(from source: WorldDisplaySlice) -> Bool {
+        guard activeDesktopIndex == source.visibleSpaceIndex,
+              !isLeapingToLowerDisplay, !(isFalling && crossDisplayEntryGeometry != nil) else { return false }
+        let local = source.localX(forWorldX: characterNode.position.x, inSpace: source.visibleSpaceIndex)
+        return (0...source.screenWidth).contains(local)
+    }
+
+    var hasLeftDisplayFloor: Bool {
+        if awaitingDisplayHandoff || isDroppingThroughBottomSeam || isLeapingToLowerDisplay { return true }
+        guard let route = crossDisplayDepartureGeometry, route.direction.isHorizontal else { return false }
+        let local = characterNode.position.x - CGFloat(route.sourceSpace) * route.source.width
+        return route.movingRight ? local > route.source.width : local < 0
+    }
+
     func beginCrossDisplayDeparture(geometry: DisplayTraversalGeometry) {
-        if isClimbingToUpperDisplay {
+        if crossDisplayDepartureGeometry != nil { cancelCrossDisplayDeparture() }
+        isCompletingSpaceSprint = false
+        spaceSprintSpeedBoost = 1
+        crossDisplayDepartureGeometry = geometry
+        prepareForWorldTravel()
+    }
+
+    private func requestDisplayHandoff(_ geometry: DisplayTraversalGeometry) {
+        guard !awaitingDisplayHandoff else { return }
+        awaitingDisplayHandoff = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.awaitingDisplayHandoff, self.crossDisplayDepartureGeometry == geometry else { return }
+            self.onCrossDisplayDepartureCompleted?(geometry)
+        }
+    }
+
+    /// The upper end is fixed on the monitor above. The taut segment passes
+    /// through both animated palms, with a loose end swinging below them.
+    private func updateDisplayRope(scale: CGFloat) {
+        guard let route = crossDisplayDepartureGeometry, cachedClimbHands.count == 2 else { return }
+        let anchor = CGPoint(x: route.departureX, y: route.departureY + 222 * scale)
+        let left = cachedClimbHands[0].presentation.worldPosition
+        let right = cachedClimbHands[1].presentation.worldPosition
+        let (top, bottom) = left.y >= right.y ? (left, right) : (right, left)
+        let grip = CGPoint(x: top.x, y: top.y)
+        let y = characterNode.position.y
+        let waist = CGPoint(x: 0.85 * route.departureX + 0.15 * bottom.x, y: y + 78 * scale)
+        if displayRope == nil {
+            displayRope = Rope(kit: kickEffects.ropeKit, scene: scene, hand: waist, hookAt: anchor,
+                               tailLength: 68 * scale, scale: scale)
+        }
+        displayRope?.climb(
+            anchor: anchor, top: grip, bottom: CGPoint(x: bottom.x, y: bottom.y),
+            waist: waist, depth: top.z, deltaTime: frameDelta
+        )
+        displayRope?.fade(min(1, max(0, min(y, route.departureY - y) / (20 * scale))))
+    }
+
+    private func removeDisplayRope() {
+        displayRope?.remove()
+        displayRope = nil
+    }
+
+    func cancelCrossDisplayDeparture() {
+        awaitingDisplayHandoff = false
+        crossDisplayDepartureGeometry = nil
+        crossDisplayEntryGeometry = nil
+        if isClimbingToUpperDisplay || isClimbingToElevatedDisplay {
+            removeDisplayRope()
             climbingAnimation?.stop()
             climbingRopeAnimation?.stopClimb()
             isClimbingToUpperDisplay = false
-        }
-        if isClimbingToElevatedDisplay {
-            climbingAnimation?.stop()
             isClimbingToElevatedDisplay = false
+            if characterNode.position.y > 0 { startFalling() }
         }
-        isDroppingThroughBottomSeam = false
-        isLeapingToLowerDisplay = false
-        crossDisplayDepartureGeometry = geometry
-        crossDisplayEntryGeometry = nil
-        clearMouseHistory()
-
-        characterNode.removeAllActions()
-        if isWalkingToSit {
-            isWalkingToSit = false
-            scriptedSitCornerX = nil
-        }
-        // Never snap out of sitting or wall-sitting: play the full stand-up animation back smoothly
-        // before running toward the display bezel.
-        let isStandingUpGracefully = requestGracefulStandUp(
-            speedMultiplier: 1.5,
-            descendWindowAfter: isOnWindowTop
-        )
-        if isClimbing {
-            climbingAnimation?.stop()
-            isClimbing = false
-            isAligningToClimbEdge = false
-            isPullingUpOverLedge = false
-            pullUpAnchorHandIndex = nil
-            isClimbTopReachedWaitingForCycle = false
-            if characterNode.position.y > 0 {
-                startFalling()
-            }
-        }
-        if isClimbingRope {
-            climbingRopeAnimation?.stop()
-            isClimbingRope = false
-            if characterNode.position.y > 0 {
-                startFalling()
-            }
-        }
-        if isJumping {
-            jumpOverAnimation?.stop()
-            isJumping = false
-            activeJumpBoundaryX = nil
-        }
-        if !isStandingUpGracefully {
-            if isOnWindowTop {
-                isOnWindowTop = false
-                currentSupportWindow = nil
-                lastSupportWindowFrame = nil
-                startFalling()
-            } else if characterNode.position.y < 0 {
+        if isDroppingThroughBottomSeam || isLeapingToLowerDisplay {
+            isDroppingThroughBottomSeam = false
+            isLeapingToLowerDisplay = false
+            if characterNode.position.y < 0 {
                 characterNode.position.y = 0
                 isFalling = false
                 verticalVelocity = 0
             }
         }
-        stopAllIdleAnimations()
-        stopAllMouseBehaviors()
+        clampCharacterWorldX()
     }
 
-    func cancelCrossDisplayDeparture() {
-        if isClimbingToUpperDisplay {
-            climbingAnimation?.stop()
-            climbingRopeAnimation?.stopClimb()
-            isClimbingToUpperDisplay = false
-            if characterNode.position.y > 0 {
-                startFalling()
-            }
+    /// At a shared edge keep running on level ground, transfer the weight to
+    /// a handhold for a climb, or step off into the lower monitor's camera.
+    private func advanceDisplayDeparture(_ route: DisplayTraversalGeometry, dt: CGFloat, scale: CGFloat) -> Bool {
+        guard !isStandingUp && !isPlayingWallSitTransition && !isOnWindowTop && !isFalling else { return false }
+        let approach = route.approachX(reach: PetConfig.climbingAlignmentOffset * scale)
+        guard isClimbingToElevatedDisplay || abs(characterNode.position.x - approach) <= 1 else { return false }
+        if route.direction.isHorizontal && !route.isElevatedSeam && !route.isDepressedSeam {
+            requestDisplayHandoff(route)
+            return true
         }
-        if isClimbingToElevatedDisplay {
-            climbingAnimation?.stop()
-            isClimbingToElevatedDisplay = false
-            if characterNode.position.y > 0 {
-                startFalling()
-            }
+
+        if !isClimbingToUpperDisplay && !isClimbingToElevatedDisplay {
+            characterNode.position.x = approach
+            if isWalking { walkingAnimation?.stop(); textingWhileWalkingAnimation?.stop(); isWalking = false }
+            if isRunning { fastRunAnimation?.stop(); isRunning = false }
+            if isSlowRunning { slowRunAnimation?.stop(); isSlowRunning = false }
+            gait = nil
+            stepLength = 1
+            cruiseSpeed = 0
+            if !route.isDepressedSeam { currentHorizontalSpeed = 0 }
         }
-        if isDroppingThroughBottomSeam {
-            isDroppingThroughBottomSeam = false
-            if characterNode.position.y < 0 {
-                characterNode.position.y = 0
+
+        if route.direction == .below || route.isDepressedSeam {
+            isDroppingThroughBottomSeam = route.direction == .below
+            isLeapingToLowerDisplay = route.isDepressedSeam
+            if route.isDepressedSeam {
+                // Carry the run's momentum over the ledge. Leave room to land
+                // and brake before the far side of a narrow monitor.
+                let flight = BodyPhysics.fallTime(height: -route.verticalOffset, scale: scale)
+                heading = route.movingRight ? 1 : -1
+                currentHorizontalSpeed = min(max(currentHorizontalSpeed, route.margin / flight),
+                                             route.destination.width * 0.7 / flight)
             }
+            isFalling = true
+            verticalVelocity = 0
+            animationMixer.transition(to: petDropFallingClipID, blendDuration: 0.16, rate: 1, startTime: 0)
+            return true
         }
-        isLeapingToLowerDisplay = false
-        crossDisplayDepartureGeometry = nil
+
+        let speed = sqrt(scale) * CGFloat(PetSettings.shared.movementSpeedMultiplier)
+        if route.direction == .above {
+            let climbRate = min(175 * speed, SurfaceContactGeometry.ropeClipSpeed * scale * 4)
+            let rate = SurfaceContactGeometry.playbackRate(
+                travelSpeed: climbRate, clipSpeed: SurfaceContactGeometry.ropeClipSpeed, scale: scale
+            )
+            climbingRopeAnimation?.updateSpeed(Float(rate))
+            if !isClimbingToUpperDisplay {
+                isClimbingToUpperDisplay = true
+                desiredYawAngle = 0
+                climbingRopeAnimation?.startClimb()
+            }
+            characterNode.position.y = min(route.departureY, characterNode.position.y + climbRate * dt)
+            if characterNode.position.y >= route.departureY {
+                climbingRopeAnimation?.stopClimb()
+                requestDisplayHandoff(route)
+            }
+        } else {
+            // Stay *inside* the source screen until the climb reaches the
+            // ledge. The pull-up clip then carries the body across the seam.
+            let pullFrom = max(0, route.departureY - PetConfig.climbingPullUpOffset * scale)
+            if !isClimbingToElevatedDisplay {
+                isClimbingToElevatedDisplay = true
+                desiredYawAngle = route.movingRight ? .pi / 2 : -.pi / 2
+                if pullFrom > 0 { climbingAnimation?.startLoop() }
+            }
+            if characterNode.position.y < pullFrom {
+                let climbRate = min(185 * speed, SurfaceContactGeometry.wallClimbClipSpeed * scale * 2.5)
+                climbingAnimation?.updateClimbSpeed(travelSpeed: climbRate)
+                characterNode.position.y = min(pullFrom, characterNode.position.y + climbRate * dt)
+                return true
+            }
+            if let climb = climbingAnimation, !climb.endPlayers.isEmpty {
+                if animationMixer.primaryClipID != climb.endClipID { climb.endClimb {} }
+                let progress = CGFloat(climb.pullUpProgress)
+                characterNode.position.x = approach + (route.departureX - approach) * ClimbMotionGeometry.sampleForward(at: progress)
+                characterNode.position.y = pullFrom + (route.departureY - pullFrom) * ClimbMotionGeometry.sampleLift(at: progress)
+                // The mixer holds one-shot clips just short of their final
+                // sample, so finish once the measured travel is complete.
+                if !route.hasDepartedSource(characterWorldX: characterNode.position.x, characterY: characterNode.position.y) { return true }
+            }
+            characterNode.position = SCNVector3(route.departureX, route.departureY, 0)
+            requestDisplayHandoff(route)
+        }
+        return true
     }
 
     /// Completes cross-display entry on the destination display after the pet's entire body has
@@ -1196,158 +1300,54 @@ class PetController {
             sourceY: characterNode.position.y
         )
 
-        if isClimbingToUpperDisplay {
-            climbingAnimation?.stop()
-            climbingRopeAnimation?.stopClimb()
-            isClimbingToUpperDisplay = false
-        }
-        if isClimbingToElevatedDisplay {
-            climbingAnimation?.stop()
-            isClimbingToElevatedDisplay = false
-        }
+        awaitingDisplayHandoff = false
+        removeDisplayRope()
+        isClimbingToUpperDisplay = false
+        isClimbingToElevatedDisplay = false
         isDroppingThroughBottomSeam = false
-        isLeapingToLowerDisplay = false
         crossDisplayDepartureGeometry = nil
         crossDisplayEntryGeometry = geometry
         clearMouseHistory()
 
-        if destinationWorldSize.width > 0, destinationWorldSize.height > 0 {
-            worldSize = destinationWorldSize
-        }
+        worldSize = destinationWorldSize
         currentScreenSize = geometry.destination.size
         currentScreenFrame = geometry.destination
         activeDesktopIndex = geometry.destinationSpace
         cameraDesktopIndex = geometry.destinationSpace
 
-        if isClimbing {
-            characterNode.removeAllActions()
-            climbingAnimation?.stop()
-            isClimbing = false
-            isAligningToClimbEdge = false
-            isPullingUpOverLedge = false
-            pullUpAnchorHandIndex = nil
-            isClimbTopReachedWaitingForCycle = false
-        }
-        if isClimbingRope {
-            characterNode.removeAllActions()
-            climbingRopeAnimation?.stop()
-            isClimbingRope = false
-        }
-        isSafetyJumping = false
-        isOnWindowTop = false
-        currentSupportWindow = nil
-        lastSupportWindowFrame = nil
-
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
         SCNTransaction.animationDuration = 0
-
-        switch geometry.direction {
-        case .below:
-            // Entering a lower display (e.g. Monitor -> iPad below): continue the ongoing fall seamlessly
-            // from the exact Y coordinate where the pet already is inside the iPad's portal view!
-            if isWalking { walkingAnimation?.stop(); textingWhileWalkingAnimation?.stop(); isWalking = false }
-            if isSlowRunning { slowRunAnimation?.stop(); isSlowRunning = false }
-            if isRunning { fastRunAnimation?.stop(); isRunning = false }
-            characterNode.position.x = mapped.x
-            characterNode.position.y = mapped.y
-            characterNode.eulerAngles.y = geometry.movingRight ? .pi / 2 : -.pi / 2
-            isFalling = true
-            verticalVelocity = max(verticalVelocity, 420.0)
-            if !isJumping {
-                jumpOverAnimation?.start()
-                isJumping = true
-            }
-
-        case .left, .right:
-            if geometry.isDepressedSeam {
-                // Entering from an elevated display down to a lower display:
-                // Arrive descending in mid-air from mapped.y, continuing fall down to floor!
-                if isWalking { walkingAnimation?.stop(); textingWhileWalkingAnimation?.stop(); isWalking = false }
-                if isSlowRunning { slowRunAnimation?.stop(); isSlowRunning = false }
-                if isRunning { fastRunAnimation?.stop(); isRunning = false }
-                characterNode.position.x = mapped.x
-                characterNode.position.y = max(mapped.y, 160.0)
-                characterNode.eulerAngles.y = geometry.movingRight ? .pi / 2 : -.pi / 2
-                isFalling = true
-                verticalVelocity = max(verticalVelocity, 320.0)
-                isLeapingToLowerDisplay = true
-                if !isJumping {
-                    jumpOverAnimation?.start()
-                    isJumping = true
-                }
-            } else {
-                if isJumping {
-                    jumpOverAnimation?.stop()
-                    isJumping = false
-                    activeJumpBoundaryX = nil
-                }
-                isFalling = false
-                verticalVelocity = 0
-                characterNode.position.x = mapped.x
-                characterNode.position.y = 0
-                characterNode.eulerAngles.y = geometry.movingRight ? .pi / 2 : -.pi / 2
-
-                let isUsingPhone = isVoiceChatActive || isReadingAttention
-                if !isUsingPhone {
-                    if isWalking { walkingAnimation?.stop(); textingWhileWalkingAnimation?.stop(); isWalking = false }
-                    if isSlowRunning { slowRunAnimation?.stop(); isSlowRunning = false }
-                    if !isRunning {
-                        fastRunAnimation?.start()
-                        isRunning = true
-                    }
-                }
-            }
-
-        case .above:
-            if isJumping {
-                jumpOverAnimation?.stop()
-                isJumping = false
-                activeJumpBoundaryX = nil
-            }
-            isFalling = false
-            verticalVelocity = 0
-            characterNode.position.x = mapped.x
-            characterNode.position.y = 0
-            characterNode.eulerAngles.y = geometry.movingRight ? .pi / 2 : -.pi / 2
-
-            let isUsingPhone = isVoiceChatActive || isReadingAttention
-            if !isUsingPhone {
-                if isWalking { walkingAnimation?.stop(); textingWhileWalkingAnimation?.stop(); isWalking = false }
-                if isSlowRunning { slowRunAnimation?.stop(); isSlowRunning = false }
-                if !isRunning {
-                    fastRunAnimation?.start()
-                    isRunning = true
-                }
-            }
-        }
-
-        _ = getOrUpdateOverlayCamera(
-            desktopIndex: geometry.destinationSpace,
-            screenSize: geometry.destination.size
-        )
+        // Only the reference frame changes. Keep the current stride, yaw and
+        // velocity, including the speed already gained while falling.
+        let shift = mapped.x - characterNode.position.x
+        footPlanter?.shift(by: CGVector(dx: shift, dy: 0))
+        lastFeetX = lastFeetX.map { $0 + shift }
+        characterNode.position = SCNVector3(mapped.x, mapped.y, 0)
         SCNTransaction.commit()
-
-        lastUpdateTime = CACurrentMediaTime()
     }
 
-    func beginSpaceTraversalSimulation(toward targetSpaceIndex: Int? = nil, screenSize: CGSize = .zero) {
-        isSpaceTraversalSimulationActive = true
+    /// Drop targets and supports belonging to the previous Desktop. The movement loop
+    /// keeps its velocity, step phase and clock, including when a swipe reverses the run.
+    private func prepareForWorldTravel() {
+        crossDisplayEntryGeometry = nil
         clearMouseHistory()
-        lastUpdateTime = CACurrentMediaTime()
-
-        // The old Space's windows must not block an off-screen journey. Never snap out of
-        // sitting or wall-sitting; play stand-up cleanly first, then continue on the ground.
-        if isWalkingToSit {
-            isWalkingToSit = false
-            scriptedSitCornerX = nil
-        }
+        autonomousDestinationX = nil
+        autonomousTargetWindowID = nil
+        autonomousWallSitOnArrival = false
+        isStepAsideMoveActive = false
+        isObeyingMove = false
+        isObeyingSit = false
+        if isDancing { stopDance(resumeIdle: false) }
+        characterNode.removeAllActions()
+        isWalkingToSit = false
+        scriptedSitCornerX = nil
+        // Preserve the current pose while standing up, even halfway through sitting down.
         let isStandingUpGracefully = requestGracefulStandUp(
             speedMultiplier: 1.65,
             descendWindowAfter: isOnWindowTop
         )
         if isClimbing {
-            characterNode.removeAllActions()
             climbingAnimation?.stop()
             isClimbing = false
             isAligningToClimbEdge = false
@@ -1356,125 +1356,20 @@ class PetController {
             isClimbTopReachedWaitingForCycle = false
         }
         if isClimbingRope {
-            characterNode.removeAllActions()
             climbingRopeAnimation?.stop()
             isClimbingRope = false
         }
-        if isJumping {
+        if isJumping && !isSafetyJumping {
             jumpOverAnimation?.stop()
             isJumping = false
             activeJumpBoundaryX = nil
         }
         if !isStandingUpGracefully {
-            isFalling = false
-            isSafetyJumping = false
-            verticalVelocity = 0
             isOnWindowTop = false
             currentSupportWindow = nil
             lastSupportWindowFrame = nil
             if characterNode.position.y > 0 {
                 startFalling()
-            } else {
-                characterNode.position.y = 0
-            }
-        }
-        stopAllIdleAnimations()
-        stopAllMouseBehaviors()
-
-        let effectiveWidth = screenSize.width > 0 ? screenSize.width : currentScreenSize.width
-        if let targetSpace = targetSpaceIndex, effectiveWidth > 0 {
-            let currentSpace = Int(floor(characterNode.position.x / max(effectiveWidth, 1)))
-            let spacesCrossed = abs(targetSpace - currentSpace)
-            isCompletingSpaceSprint = spacesCrossed > 0
-            if spacesCrossed >= 3 {
-                spaceSprintSpeedBoost = 1.38
-            } else if spacesCrossed == 2 {
-                spaceSprintSpeedBoost = 1.25
-            } else if spacesCrossed == 1 {
-                spaceSprintSpeedBoost = 1.15
-            } else {
-                spaceSprintSpeedBoost = 1.0
-            }
-
-            // Maintain true continuous world position; do not teleport across spaces
-            clampCharacterWorldX()
-            let targetMinX = CGFloat(targetSpace) * effectiveWidth
-            let targetMaxX = CGFloat(targetSpace + 1) * effectiveWidth
-            if !isStandingUpGracefully {
-                if characterNode.position.x < targetMinX {
-                    desiredYawAngle = .pi / 2
-                } else if characterNode.position.x > targetMaxX {
-                    desiredYawAngle = -.pi / 2
-                }
-            }
-
-            let isUsingPhone = isVoiceChatActive || isReadingAttention
-            if spacesCrossed > 0 && !isUsingPhone && !isStandingUpGracefully && !isFalling {
-                if isWalking { walkingAnimation?.stop(); textingWhileWalkingAnimation?.stop(); isWalking = false }
-                if isSlowRunning { slowRunAnimation?.stop(); isSlowRunning = false }
-                if !isRunning {
-                    fastRunAnimation?.start(blendInDuration: 0.22)
-                    isRunning = true
-                }
-            }
-        }
-    }
-
-    /// Stages a same-display Space transition (`Desktop 3 <-> 4 <-> 5` or `1 <-> 2`) while `overlayWindow`
-    /// moves immediately onto `targetSpaceIndex` (masked during the 45ms camera refresh so no stale frame
-    /// can ever flicker), letting `SCNView`'s native VSync render loop drive the entire entry and sprint.
-    func beginSameDisplaySpaceEntry(
-        from oldSpaceIndex: Int,
-        to targetSpaceIndex: Int,
-        screenSize: CGSize
-    ) {
-        isSpaceTraversalSimulationActive = false
-        clearMouseHistory()
-        lastUpdateTime = CACurrentMediaTime()
-
-        characterNode.removeAllActions()
-        if isWalkingToSit {
-            isWalkingToSit = false
-            scriptedSitCornerX = nil
-        }
-        // Preserve sitting / wall-sitting animations instead of snapping upright on Space/Fullscreen switch:
-        // play the real stand-up animation first, then transition smoothly into running across the Space seam.
-        let isStandingUpGracefully = requestGracefulStandUp(
-            speedMultiplier: 1.65,
-            descendWindowAfter: isOnWindowTop
-        )
-        if isClimbing {
-            climbingAnimation?.stop()
-            isClimbing = false
-            isAligningToClimbEdge = false
-            isPullingUpOverLedge = false
-            pullUpAnchorHandIndex = nil
-            isClimbTopReachedWaitingForCycle = false
-            if characterNode.position.y > 0 {
-                startFalling()
-            }
-        }
-        if isClimbingRope {
-            climbingRopeAnimation?.stop()
-            isClimbingRope = false
-            if characterNode.position.y > 0 {
-                startFalling()
-            }
-        }
-        if isJumping {
-            jumpOverAnimation?.stop()
-            isJumping = false
-            activeJumpBoundaryX = nil
-        }
-        if !isStandingUpGracefully {
-            if isOnWindowTop {
-                // Smoothly descend from the previous Space's window instead of teleporting `y = 0` in 1 frame.
-                isOnWindowTop = false
-                currentSupportWindow = nil
-                lastSupportWindowFrame = nil
-                if characterNode.position.y > 0 {
-                    startFalling()
-                }
             } else if characterNode.position.y < 0 {
                 characterNode.position.y = 0
                 isFalling = false
@@ -1483,13 +1378,23 @@ class PetController {
         }
         stopAllIdleAnimations()
         stopAllMouseBehaviors()
+    }
 
+    /// Change the target of the shared scene without moving the pet. A swipe may reverse
+    /// before the pet has finished crossing the first Space, even during a stand-up.
+    func beginSameDisplaySpaceEntry(
+        from oldSpaceIndex: Int,
+        to targetSpaceIndex: Int,
+        screenSize: CGSize
+    ) {
+        guard oldSpaceIndex != targetSpaceIndex else { return }
+        prepareForWorldTravel()
         let effectiveWidth = max(screenSize.width > 0 ? screenSize.width : currentScreenSize.width, 1)
         let currentSpace = Int(floor(characterNode.position.x / effectiveWidth))
         let spacesCrossed = abs(targetSpaceIndex - currentSpace)
-        let isChangingSpace = spacesCrossed > 0
-
-        isCompletingSpaceSprint = isChangingSpace
+        // Keep the track clear until the pet has braked to a stop on the requested
+        // Space. On a quick reversal it can still be on this Space, heading away.
+        isCompletingSpaceSprint = true
         if spacesCrossed >= 3 {
             spaceSprintSpeedBoost = 1.20
         } else if spacesCrossed == 2 {
@@ -1499,41 +1404,6 @@ class PetController {
         }
         activeDesktopIndex = targetSpaceIndex
         cameraDesktopIndex = targetSpaceIndex
-
-        let targetMinX = CGFloat(targetSpaceIndex) * effectiveWidth
-        let targetMaxX = CGFloat(targetSpaceIndex + 1) * effectiveWidth
-
-        SCNTransaction.begin()
-        SCNTransaction.disableActions = true
-        SCNTransaction.animationDuration = 0
-
-        // Never teleport the character: maintain its exact position in the unified continuous world
-        // so it visibly runs across every Space (and across the half-view seam!) like one open track.
-        clampCharacterWorldX()
-
-        if !isStandingUpGracefully {
-            if characterNode.position.x < targetMinX {
-                desiredYawAngle = .pi / 2
-            } else if characterNode.position.x > targetMaxX {
-                desiredYawAngle = -.pi / 2
-            }
-        }
-        _ = getOrUpdateOverlayCamera(desktopIndex: targetSpaceIndex, screenSize: screenSize)
-        SCNTransaction.commit()
-
-        // Let `update()` accelerate smoothly from current velocity through stride-locked gaits
-        // (stand-up -> walk -> slowRun -> fastRun) so departure from the old Space is clearly visible.
-    }
-
-    func endSpaceTraversalSimulation() {
-        isSpaceTraversalSimulationActive = false
-        clearMouseHistory()
-        lastUpdateTime = CACurrentMediaTime()
-    }
-
-    /// True while the pet is still actively moving toward its destination in `advanceSpaceTraversal`.
-    var isMovingDuringSpaceTraversal: Bool {
-        isWalking || isRunning || isSlowRunning
     }
 
     private func shortestAngleDelta(from current: CGFloat, to target: CGFloat) -> CGFloat {
@@ -1612,129 +1482,6 @@ class PetController {
         return min(max(push * (push > 0 ? 0.3 : 0.18), -0.12), 0.15)
     }
 
-    /// Advances horizontal virtual-world travel along the display's continuous multi-desktop lane
-    /// (e.g. Monitor Desktops 3 — 4 — 5) using the exact same distance-based gait and speed curve
-    /// as `update(atTime:screenSize:)` so there is zero speed or animation pop across Space seams.
-    func advanceSpaceTraversal(
-        toward targetSpaceIndex: Int,
-        atTime time: TimeInterval,
-        screenSize: CGSize
-    ) {
-        guard isSpaceTraversalSimulationActive,
-              screenSize.width > 0,
-              screenSize.height > 0 else { return }
-
-        currentScreenSize = screenSize
-        activeDesktopIndex = targetSpaceIndex
-
-        let elapsed = max(0, time - lastUpdateTime)
-        guard elapsed >= 0.002 else { return }
-        let deltaTime = min(elapsed, 0.05)
-        lastUpdateTime = time
-        lastActivityTime = time
-
-        defer {
-            animationMixer.step(deltaTime: deltaTime)
-        }
-
-        let rawScale = max(0.05, PetConfig.characterScale.x)
-        characterNode.scale = SCNVector3(rawScale, rawScale, rawScale)
-        let scaleFactor = CGFloat(rawScale)
-        let isUsingPhone = isVoiceChatActive || isReadingAttention
-
-        let screenWidth = screenSize.width
-        let displayScreenFrame = activeScreenFrame
-        let edgeMargin = min(24.0 * scaleFactor, screenWidth * 0.1)
-        let rawLocalMouseX = safeMouseLocation().x - displayScreenFrame.minX
-        let localMouseX = min(max(rawLocalMouseX, edgeMargin), max(screenWidth - edgeMargin, edgeMargin))
-        let destinationX = CGFloat(targetSpaceIndex) * screenWidth + localMouseX
-        let dx = destinationX - characterNode.position.x
-        let effectiveDistance = abs(dx) / scaleFactor
-
-        guard abs(dx) > 1.0 else {
-            characterNode.position.x = destinationX
-            currentHorizontalSpeed = 0
-            if isWalking { walkingAnimation?.stop(); textingWhileWalkingAnimation?.stop(); isWalking = false }
-            if isRunning { fastRunAnimation?.stop(); isRunning = false }
-            if isSlowRunning { slowRunAnimation?.stop(); isSlowRunning = false }
-            if !isIdleBreathing {
-                isIdleBreathing = true
-                idleBreathingAnimation?.start(blendInDuration: 0.24)
-            }
-            return
-        }
-
-        if effectiveDistance > (isRunning ? 550 : 750) && !isUsingPhone {
-            if isWalking { walkingAnimation?.stop(); textingWhileWalkingAnimation?.stop(); isWalking = false }
-            if isSlowRunning { slowRunAnimation?.stop(); isSlowRunning = false }
-            if !isRunning {
-                fastRunAnimation?.start(blendInDuration: 0.22)
-                isRunning = true
-            }
-        } else if effectiveDistance > (isSlowRunning ? 240 : 380) && !isUsingPhone {
-            if isWalking { walkingAnimation?.stop(); textingWhileWalkingAnimation?.stop(); isWalking = false }
-            if isRunning { fastRunAnimation?.stop(); isRunning = false }
-            if !isSlowRunning {
-                slowRunAnimation?.start(blendInDuration: 0.22)
-                isSlowRunning = true
-            }
-        } else {
-            if isRunning { fastRunAnimation?.stop(); isRunning = false }
-            if isSlowRunning { slowRunAnimation?.stop(); isSlowRunning = false }
-            if !isWalking {
-                if isUsingPhone {
-                    walkingAnimation?.stop()
-                    textingAnimation?.stop()
-                    textingWhileWalkingAnimation?.start(blendInDuration: 0.20)
-                } else {
-                    textingWhileWalkingAnimation?.stop()
-                    walkingAnimation?.start(blendInDuration: 0.20)
-                }
-                isWalking = true
-            }
-        }
-
-        smoothTurnTowardsMovement(dx: dx, deltaTime: deltaTime)
-
-        let speedMultiplier = CGFloat(PetSettings.shared.movementSpeedMultiplier)
-        let baseSpeed: CGFloat
-        if isRunning {
-            let multiSpaceBoost: CGFloat = abs(dx) > screenWidth * 1.15 ? 1.35 : 1.0
-            baseSpeed = PetConfig.runSpeed * multiSpaceBoost
-        } else if isSlowRunning {
-            baseSpeed = PetConfig.slowRunSpeed
-        } else if isUsingPhone {
-            baseSpeed = SurfaceContactGeometry.textingWalkSpeed
-        } else {
-            baseSpeed = PetConfig.walkSpeed
-        }
-
-        let targetSpeed = baseSpeed * scaleFactor * speedMultiplier
-        let rampRate = targetSpeed > currentHorizontalSpeed ? 12.0 : 10.0
-        currentHorizontalSpeed += (targetSpeed - currentHorizontalSpeed) * CGFloat(1.0 - exp(-rampRate * deltaTime))
-        let travelSpeed = max(currentHorizontalSpeed, targetSpeed * 0.25)
-
-        if isWalking {
-            if isUsingPhone {
-                textingWhileWalkingAnimation?.matchTravelSpeed(travelSpeed)
-            } else {
-                walkingAnimation?.matchTravelSpeed(travelSpeed)
-            }
-        } else if isSlowRunning {
-            slowRunAnimation?.matchTravelSpeed(travelSpeed)
-        } else if isRunning {
-            fastRunAnimation?.matchTravelSpeed(travelSpeed)
-        }
-
-        let moveDistance = travelSpeed * CGFloat(deltaTime)
-        let step = min(abs(dx), moveDistance)
-        characterNode.position.x += step * (dx > 0 ? 1 : -1)
-
-        if worldSize.width > 0 {
-            characterNode.position.x = max(0, min(characterNode.position.x, worldSize.width))
-        }
-    }
-    
     /// Clears mouse position history and path breadcrumbs so velocity/path behaviors don't use stale data after display change.
     func clearMouseHistory() {
         mousePositionHistory.removeAll()
@@ -1944,6 +1691,7 @@ class PetController {
             } else {
                 node = SCNNode()
                 node.name = "window_\(window.id)"
+                node.castsShadow = false
                 
                 // Add Static Physics Body (Rigid Body)
                 node.physicsBody = SCNPhysicsBody(type: .static, shape: nil)
@@ -2128,7 +1876,7 @@ class PetController {
             if isClimbingRope {
                 characterNode.removeAllActions()
                 climbingRopeAnimation?.stop()
-                    isClimbingRope = false
+                isClimbingRope = false
             }
             if isWallSitting || isPlayingWallSitTransition {
                 wallSitAnimation?.stop()
@@ -2187,7 +1935,7 @@ class PetController {
         // when calmly idling (divides 60Hz & 120Hz evenly — zero 25 FPS pulldown judder or wake lag).
         let isCrossingSeam = crossDisplayDepartureGeometry != nil
             || crossDisplayEntryGeometry != nil
-            || isSpaceTraversalSimulationActive
+            || isCompletingSpaceSprint
             || isClimbingToUpperDisplay
             || isDroppingThroughBottomSeam
             || isClimbingToElevatedDisplay
@@ -2238,23 +1986,25 @@ class PetController {
             return
         }
 
+        if awaitingDisplayHandoff { return }
+
         // Pin position during ground sit-to-stand so animation root motion never slides the character
         if isStandingUp, let saved = positionBeforeSitToStand {
             characterNode.position = saved
         }
 
-        // Pet drop in progress: drive easeIn descent in-loop synced 1:1 with mixer & audio
+        // Pet drop in progress: use the same gravitational trajectory as other falls.
         if isPetDropInProgress {
             currentHorizontalSpeed = 0
             if petDropIsFallingPhase {
                 petDropElapsed += deltaTime
-                let fallDuration = max(0.08, PetConfig.petDropFallDuration)
+                let fallDuration = max(0.08, petDropDuration)
                 let t = min(max(petDropElapsed / fallDuration, 0), 1)
-                let eased = t * t // Gravity ease-in curve
-                characterNode.position.y = petDropStartY * CGFloat(1.0 - eased)
+                characterNode.position.y = max(0, petDropStartY - PetConfig.gravity * CGFloat(petDropElapsed * petDropElapsed) / 2)
                 if t >= 1.0 {
                     characterNode.position.y = 0
                     petDropIsFallingPhase = false
+                    absorbLanding(speed: PetConfig.gravity * CGFloat(fallDuration), scale: scaleFactor)
                     triggerLandingImpact(playAudio: true)
 
                     let standSpeed = 1.0 / sqrt(Double(max(0.05, characterNode.scale.x)))
@@ -2328,7 +2078,7 @@ class PetController {
         if let departure = crossDisplayDepartureGeometry {
             // Phase 1 of cross-display travel: run directly into the source display's connecting bezel.
             targetSpaceIndex = departure.sourceSpace
-            targetX = departure.departureX
+            targetX = departure.approachX(reach: PetConfig.climbingAlignmentOffset * scaleFactor)
         } else if let mouseScreenFrame = screenFrames.first(where: { $0.contains(mouseLoc) }) {
             if isScreenFrame(mouseScreenFrame, sameAs: petScreenFrame) {
                 // Cursor is on the same physical screen as the pet.
@@ -2352,7 +2102,7 @@ class PetController {
                     preferredGlobalPoint: mouseLoc
                 )
                 targetSpaceIndex = activeDesktopIndex
-                targetX = preview.departureX
+                targetX = preview.approachX(reach: PetConfig.climbingAlignmentOffset * scaleFactor)
                 if time - lastCrossScreenNotifyTime > 0.02 {
                     lastCrossScreenNotifyTime = time
                     DispatchQueue.main.async { [weak self] in
@@ -2465,7 +2215,11 @@ class PetController {
             activePathTargetY = localMouseY
             hasIntermediateWaypoint = false
         } else if isCompletingSpaceSprint {
-            effectiveTargetX = targetX
+            // With the pointer on the seam the usual stopping distance would leave
+            // the pet on the old Desktop. Leave enough room to finish the step.
+            let inset = min(45 * scaleFactor + threshold, screenWidth / 2)
+            let left = CGFloat(activeDesktopIndex) * screenWidth
+            effectiveTargetX = min(max(targetX, left + inset), left + screenWidth - inset)
             activePathTargetY = localMouseY
             hasIntermediateWaypoint = false
         } else {
@@ -2493,7 +2247,9 @@ class PetController {
         // This must run EVERY frame, not just when moving
         // Edge Detection - Check if character walked off window top
         // This must run EVERY frame, not just when moving
-        if isOnWindowTop, let window = currentSupportWindow {
+        // A departing wall sit still needs the old ledge until stand-up completes.
+        // A window lookup on the new Space would report the support as missing.
+        if isOnWindowTop, !(pendingWindowDescentAfterStandUp && isStandingUp), let window = currentSupportWindow {
             // 1. Poll for Window Movement
             if time - lastWindowPollTime > windowPollInterval {
                 lastWindowPollTime = time
@@ -2504,7 +2260,7 @@ class PetController {
                 DispatchQueue.global(qos: .userInteractive).async { [weak self] in
                     let fetched = MacPetEnvironment.shared.getWindow(id: winID)
                     DispatchQueue.main.async { [weak self] in
-                        guard let self = self, self.isOnWindowTop,
+                        guard let self = self, self.isOnWindowTop, !(self.pendingWindowDescentAfterStandUp && self.isStandingUp),
                               self.currentSupportWindow?.id == winID,
                               let lastFrame = self.lastSupportWindowFrame else { return }
 
@@ -2728,15 +2484,32 @@ class PetController {
             }
         }
         
-        // Gravity Logic
+        if let departure = crossDisplayDepartureGeometry,
+           advanceDisplayDeparture(departure, dt: CGFloat(deltaTime), scale: scaleFactor) { return }
+
+        // Gravity continues in the source coordinates until both feet and
+        // head have passed through the portal, then in destination coordinates.
         if isFalling {
-            // Apply gravity
-            verticalVelocity += PetConfig.gravity * CGFloat(deltaTime)
-            verticalVelocity = min(verticalVelocity, PetConfig.maxFallSpeed)
-            
-            let fallDist = verticalVelocity * CGFloat(deltaTime)
+            let speedBeforeFallStep = verticalVelocity
+            let step = BodyPhysics.fallStep(
+                speed: verticalVelocity, deltaTime: CGFloat(deltaTime), scale: scaleFactor,
+                terminalSpeed: PetConfig.maxFallSpeed
+            )
+            verticalVelocity = step.speed
+            let fallDist = step.distance
             let newY = characterNode.position.y - fallDist
             
+            if isLeapingToLowerDisplay {
+                characterNode.position.x += currentHorizontalSpeed * heading * CGFloat(deltaTime)
+            }
+            if let route = crossDisplayDepartureGeometry, isDroppingThroughBottomSeam || isLeapingToLowerDisplay {
+                characterNode.position.y = newY
+                if route.hasDepartedSource(characterWorldX: characterNode.position.x, characterY: newY) {
+                    requestDisplayHandoff(route)
+                }
+                return
+            }
+
             // Check for landing on windows
             var landingY: CGFloat? = nil
             var landingWindow: MacPetWindow? = nil
@@ -2745,7 +2518,8 @@ class PetController {
             let charMinX = characterNode.position.x - charWidth/2
             let charMaxX = characterNode.position.x + charWidth/2
             
-            for (id, node) in windowNodes {
+            let mayLandOnWindow = crossDisplayDepartureGeometry == nil && crossDisplayEntryGeometry == nil && !isCompletingSpaceSprint
+            for (id, node) in windowNodes where mayLandOnWindow {
                 guard let box = node.geometry as? SCNBox else { continue }
                 
                 // Get absolute top Y of the physical surface
@@ -2777,7 +2551,9 @@ class PetController {
             
             if let targetY = landingY, let window = landingWindow {
                 // Landed on window
+                let drop = max(characterNode.position.y - targetY, 0)
                 characterNode.position.y = targetY
+                absorbLanding(speed: sqrt(max(speedBeforeFallStep * speedBeforeFallStep + 2 * PetConfig.gravity * drop, 0)), scale: scaleFactor)
                 isFalling = false
                 isSafetyJumping = false
                 if isJumping { jumpOverAnimation?.stop(); isJumping = false; activeJumpBoundaryX = nil }
@@ -2786,22 +2562,6 @@ class PetController {
                 isOnWindowTop = true
                 currentSupportWindow = window
                 lastSupportWindowFrame = window.frame
-            } else if isDroppingThroughBottomSeam, let departure = crossDisplayDepartureGeometry, departure.direction == .below {
-                // Dropping through the bottom bezel into a lower display (e.g. Monitor -> iPad below):
-                // do not clamp at y = 0; continue falling until departureY and then hand off!
-                characterNode.position.y = newY
-                if departure.hasDepartedSource(
-                    characterWorldX: characterNode.position.x,
-                    characterY: characterNode.position.y
-                ) {
-                    isDroppingThroughBottomSeam = false
-                    isFalling = false
-                    let completed = departure
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.crossDisplayDepartureGeometry == completed else { return }
-                        self.onCrossDisplayDepartureCompleted?(completed)
-                    }
-                }
             } else if newY <= 0 {
                 // Landed on ground
                 let wasDropping = isDroppingThroughBottomSeam
@@ -2810,7 +2570,9 @@ class PetController {
                     || (crossDisplayEntryGeometry?.isDepressedSeam == true)
                     || verticalVelocity > 350.0
 
+                let drop = max(characterNode.position.y, 0)
                 characterNode.position.y = 0
+                absorbLanding(speed: sqrt(max(speedBeforeFallStep * speedBeforeFallStep + 2 * PetConfig.gravity * drop, 0)), scale: scaleFactor)
                 isFalling = false
                 isSafetyJumping = false
                 isLeapingToLowerDisplay = false
@@ -2831,130 +2593,9 @@ class PetController {
             }
         }
 
-        // Vertical Cross-Display Departure (Upward climb to upper display or downward drop to lower display)
-        if let departure = crossDisplayDepartureGeometry,
-           departure.direction.isVertical,
-           (departure.direction == .above || !isOnWindowTop),
-           !isFalling,
-           abs(dx) <= 1.0 {
-            characterNode.position.x = departure.departureX
-            if isWalking { walkingAnimation?.stop(); textingWhileWalkingAnimation?.stop(); isWalking = false }
-            if isRunning { fastRunAnimation?.stop(); isRunning = false }
-            if isSlowRunning { slowRunAnimation?.stop(); isSlowRunning = false }
+        // Only a deliberate safety jump accepts horizontal input in the air.
+        if isFalling && !isSafetyJumping { return }
 
-            if departure.direction == .below {
-                // Step off the bottom bezel of the upper display to fall into the lower display (e.g. Monitor -> iPad below).
-                isDroppingThroughBottomSeam = true
-                isFalling = true
-                verticalVelocity = max(verticalVelocity, 340.0)
-                if !isJumping {
-                    jumpOverAnimation?.start()
-                    isJumping = true
-                }
-                return
-            } else if departure.direction == .above {
-                // Climb continuously from the pet's current Y up to the top bezel in side profile,
-                // with `climbingRopeAnimation` playback speed phase-locked 1:1 to `climbRate` so
-                // every hand-pull matches the vertical travel distance (zero flying/gliding).
-                isOnWindowTop = false
-                currentSupportWindow = nil
-                lastSupportWindowFrame = nil
-                if isJumping { jumpOverAnimation?.stop(); isJumping = false; activeJumpBoundaryX = nil }
-                let speedMult = CGFloat(PetSettings.shared.movementSpeedMultiplier)
-                let climbRate = 175.0 * physicsScale * speedMult
-                let matchedAnimSpeed = Float(SurfaceContactGeometry.playbackRate(
-                    travelSpeed: climbRate,
-                    clipSpeed: SurfaceContactGeometry.ropeClipSpeed,
-                    scale: scaleFactor
-                ))
-
-                if !isClimbingToUpperDisplay {
-                    isClimbingToUpperDisplay = true
-                    desiredYawAngle = 0
-                    climbingRopeAnimation?.updateSpeed(matchedAnimSpeed)
-                    climbingRopeAnimation?.startClimb(overlap: 0.22)
-                } else {
-                    climbingRopeAnimation?.updateSpeed(matchedAnimSpeed)
-                }
-
-                characterNode.position.y += climbRate * CGFloat(deltaTime)
-
-                if departure.hasDepartedSource(
-                    characterWorldX: characterNode.position.x,
-                    characterY: characterNode.position.y
-                ) {
-                    climbingRopeAnimation?.stopClimb()
-                    isClimbingToUpperDisplay = false
-                    let completed = departure
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.crossDisplayDepartureGeometry == completed else { return }
-                        self.onCrossDisplayDepartureCompleted?(completed)
-                    }
-                }
-                return
-            }
-        }
-
-        // Wall-Climb Departure to Elevated "Half-Up" Display
-        if let departure = crossDisplayDepartureGeometry,
-           departure.isElevatedSeam,
-           !isOnWindowTop,
-           !isFalling {
-            let distToBezel = abs(characterNode.position.x - departure.departureX)
-            if distToBezel <= 6.0 || isClimbingToElevatedDisplay {
-                characterNode.position.x = departure.departureX
-                if isWalking { walkingAnimation?.stop(); textingWhileWalkingAnimation?.stop(); isWalking = false }
-                if isRunning { fastRunAnimation?.stop(); isRunning = false }
-                if isSlowRunning { slowRunAnimation?.stop(); isSlowRunning = false }
-
-                let speedMult = CGFloat(PetSettings.shared.movementSpeedMultiplier)
-                let climbRate = 185.0 * physicsScale * speedMult
-
-                if !isClimbingToElevatedDisplay {
-                    isClimbingToElevatedDisplay = true
-                    characterNode.eulerAngles.y = departure.movingRight ? .pi / 2 : -.pi / 2
-                    climbingAnimation?.startLoop()
-                    climbingAnimation?.updateClimbSpeed(travelSpeed: climbRate)
-                } else {
-                    climbingAnimation?.updateClimbSpeed(travelSpeed: climbRate)
-                }
-
-                characterNode.position.y += climbRate * CGFloat(deltaTime)
-
-                if departure.hasDepartedSource(
-                    characterWorldX: characterNode.position.x,
-                    characterY: characterNode.position.y
-                ) {
-                    climbingAnimation?.stopLoop()
-                    climbingAnimation?.playPullUp { }
-                    isClimbingToElevatedDisplay = false
-                    let completed = departure
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.crossDisplayDepartureGeometry == completed else { return }
-                        self.onCrossDisplayDepartureCompleted?(completed)
-                    }
-                }
-                return
-            }
-        }
-
-        // Jump Departure from Elevated Display Down to Lower Display
-        if let departure = crossDisplayDepartureGeometry,
-           departure.isDepressedSeam,
-           !isOnWindowTop,
-           !isFalling {
-            let distToBezel = abs(characterNode.position.x - departure.departureX)
-            if distToBezel <= 16.0 {
-                isLeapingToLowerDisplay = true
-                isFalling = true
-                verticalVelocity = max(verticalVelocity, 320.0)
-                if !isJumping {
-                    jumpOverAnimation?.start()
-                    isJumping = true
-                }
-            }
-        }
-        
         // A runner needs a few steps to stop, also when the cursor is suddenly right here.
         let isSlowingDown = (isWalking || isSlowRunning || isRunning) && currentHorizontalSpeed > 55 * scaleFactor
             && !isPerformingMouseBehavior && !isHoldingForReaction && !isDancing && !isUsingPhone && !isMouseInAttentionZone
@@ -3013,14 +2654,7 @@ class PetController {
 
             // PRIORITY 1: MOVEMENT ANIMATIONS - Always override idle animations
 
-            // STRICT PRIORITY CHECK: If Climbing or Falling, IGNORE horizontal movement requests
-            // This prevents "stuck at mid" issues where walk animation tries to override climb animation
-            // EXCEPTION: Allow movement if Safety Jumping or departing across displays while descending from a window
-            let allowFallingHorizontalTravel = isSafetyJumping
-                || (crossDisplayDepartureGeometry != nil && !isDroppingThroughBottomSeam)
-            guard !isClimbing && !isClimbingRope && (!isFalling || allowFallingHorizontalTravel) else {
-                return
-            }
+            guard !isClimbing && !isClimbingRope else { return }
 
             // Stop idle animations or mouse behaviors when beginning movement
             if isDancing {
@@ -3047,9 +2681,7 @@ class PetController {
                 activeJumpBoundaryX = nil
             }
             
-            // Clear `isCompletingSpaceSprint` once the pet gets within close deceleration range (`85 * scale`)
-            // of the cursor on the destination desktop, or if the user starts walking to the sit corner.
-            if isCompletingSpaceSprint && (isWalkingToSit || effectiveDistance <= 85) {
+            if isCompletingSpaceSprint && isWalkingToSit {
                 isCompletingSpaceSprint = false
                 spaceSprintSpeedBoost = 1.0
             }
@@ -3097,10 +2729,11 @@ class PetController {
                 currentHorizontalSpeed = PetConfig.jumpSpeed * scaleFactor * speedMult
             } else {
                 // No slowing down at places the cursor only passed through, or at the edge of the screen.
-                let isPassingThrough = crossDisplayDepartureGeometry != nil || isCompletingSpaceSprint || hasIntermediateWaypoint
+                let runsAcross = crossDisplayDepartureGeometry.map { $0.direction.isHorizontal && !$0.isElevatedSeam } ?? false
+                let isPassingThrough = runsAcross || hasIntermediateWaypoint
                 let room = isPassingThrough ? CGFloat.greatestFiniteMagnitude : max(abs(dx) - threshold, 0) / scaleFactor
                 let facing = min(max((sin(characterNode.eulerAngles.y) * heading - 0.55) / 0.35, 0), 1)
-                let pace = isOnWindowTop ? Pace.careful : .relaxed
+                let pace = isOnWindowTop ? Pace.careful : isCompletingSpaceSprint ? .eager : .relaxed
                 let speed = pace.speed(
                     after: CGFloat(deltaTime), from: speedBefore, top: isGoingThere ? cruiseSpeed * speedMult * facing : 0,
                     distance: room, endSpeed: 40
@@ -3217,39 +2850,7 @@ class PetController {
             // Clamp to world bounds (respecting cross-display departure/entry or Space entry lead-in margins)
             clampCharacterWorldX()
 
-            // Update chat bubble direction based on character position
-
-            // If we have finished running into the source display's horizontal bezel, notify AppDelegate to hand off.
-            if let departure = crossDisplayDepartureGeometry,
-               departure.direction.isHorizontal,
-               !isOnWindowTop && !isFalling,
-               departure.hasDepartedSource(
-                   characterWorldX: characterNode.position.x,
-                   characterY: characterNode.position.y
-               ) {
-                let completed = departure
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.crossDisplayDepartureGeometry == completed else { return }
-                    self.onCrossDisplayDepartureCompleted?(completed)
-                }
-            }
         } else {
-            // If cross-display horizontal departure already reached the bezel, complete handoff immediately.
-            if let departure = crossDisplayDepartureGeometry,
-               departure.direction.isHorizontal,
-               !isOnWindowTop && !isFalling,
-               departure.hasDepartedSource(
-                   characterWorldX: characterNode.position.x,
-                   characterY: characterNode.position.y
-               ) {
-                let completed = departure
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.crossDisplayDepartureGeometry == completed else { return }
-                    self.onCrossDisplayDepartureCompleted?(completed)
-                }
-                return
-            }
-
             // Not moving - check for mouse behaviors and idle animations
             currentHorizontalSpeed = 0
             cruiseSpeed = 0
@@ -3488,7 +3089,7 @@ class PetController {
             guard node.skinner != nil else { return }
             Wardrobe.shared.attachAccessories(to: node)
             cast = Cast(first: node)
-            solidBody = cast?.solid(.jackie)
+            makeSolid(.jackie)
             if Wardrobe.shared.figure.hasOwnBody {
                 // Someone else was on last time.
                 node.isHidden = true
@@ -3523,7 +3124,6 @@ class PetController {
         lighting = PetLighting(scene: scene)
 
         // --- Floor Setup ---
-        // --- Floor Setup ---
         // Replaced SCNFloor with SCNPlane to avoid "Pass FloorPass is not linked to the rendering graph" error
         // Using SCNPlane + Lambert material is much lighter than SCNFloor
         let floorGeometry = SCNPlane(width: 50000, height: 50000)
@@ -3535,6 +3135,9 @@ class PetController {
         floorGeometry.materials = [floorMaterial]
         
         let floorNode = SCNNode(geometry: floorGeometry)
+        // A camera below the floor must see the falling pet, without a
+        // rectangular shadow cast by the entire upper screen.
+        floorNode.castsShadow = false
         floorNode.eulerAngles.x = -.pi / 2
         floorNode.position = SCNVector3(0, 0, 0)
         
@@ -5765,6 +5368,10 @@ class PetController {
         } else if !isPetDropInProgress {
             // Disable: hide pet and stop all mixer work cleanly
             characterNode.isHidden = true
+            if crossDisplayDepartureGeometry != nil || crossDisplayEntryGeometry != nil {
+                cancelCrossDisplayDeparture()
+            }
+            isCompletingSpaceSprint = false
             stopAllIdleAnimations()
             stopAllMouseBehaviors()
             LandingImpactAnimation.shared.stop()
@@ -5834,6 +5441,7 @@ class PetController {
         
         petDropStartY = topY
         petDropElapsed = 0
+        petDropDuration = TimeInterval(BodyPhysics.fallTime(height: topY, scale: characterNode.scale.x))
         petDropIsFallingPhase = true
         isPetDropInProgress = true
         
@@ -5846,7 +5454,7 @@ class PetController {
             startTime: 0
         )
         
-        LandingImpactAnimation.shared.startFallingAudio(fallDuration: PetConfig.petDropFallDuration)
+        LandingImpactAnimation.shared.startFallingAudio(fallDuration: petDropDuration)
     }
 
     // MARK: - Landing Impact Animation
@@ -6323,6 +5931,11 @@ class PetController {
         let speed = min(max(speed, 0), 700)
         bodySink.velocity += speed
         bodySink.value += speed * since
+    }
+
+    /// Knee compression starts after a small landing threshold, and grows with contact speed.
+    private func absorbLanding(speed: CGFloat, scale: CGFloat) {
+        absorb(speed: max(speed / max(scale, 0.05) - 120, 0) * 0.35, since: 0)
     }
 
     /// Falls under gravity from here, onto `support` or the floor.

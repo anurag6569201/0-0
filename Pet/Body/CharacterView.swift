@@ -1,151 +1,234 @@
-import SwiftUI
+import AppKit
 import SceneKit
 
-struct CharacterView: NSViewRepresentable {
-    let size: CGSize
-    let desktopIndex: Int
-    let isSpaceTraversalActive: Bool
+/// All the cameras see one skeleton. Only the active view advances it, even during
+/// a half swipe. A visible neighbor can take over if macOS suspends that view.
+final class WorldSceneDriver: NSObject, SCNSceneRendererDelegate {
+    private let lock = NSLock()
+    private var primary: ObjectIdentifier?
+    private var lastTick: TimeInterval = 0
+    private var pendingPose: ObjectIdentifier?
+    private var lastActivity: Activity?
+    var activityChanged: ((Activity) -> Void)?
 
-    func makeNSView(context: Context) -> SCNView {
-        let view = SCNView(frame: CGRect(origin: .zero, size: size))
-        view.backgroundColor = .clear
+    struct Activity: Equatable {
+        let fps: Int
+        let first: Int
+        let last: Int
 
-        let cameraNode = PetController.shared.makeCameraNode(for: desktopIndex, screenSize: size)
-
-        PetController.shared.scene.isPaused = false
-        view.scene = PetController.shared.scene
-        view.pointOfView = cameraNode
-        view.autoenablesDefaultLighting = false
-        view.isPlaying = true
-        view.loops = true
-        view.rendersContinuously = true
-        view.audioListener = nil
-        let initialFPS = PetController.shared.preferredFramesPerSecond
-        view.preferredFramesPerSecond = initialFPS
-        context.coordinator.lastAppliedFPS = initialFPS
-        view.delegate = context.coordinator
-
-        return view
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
-    }
-
-    class Coordinator: NSObject, SCNSceneRendererDelegate {
-        let parent: CharacterView
-        var currentSize: CGSize?
-        var lastValidSize: CGSize = CGSize(width: 1440, height: 900)
-        var lastAppliedFPS: Int = 60
-
-        init(parent: CharacterView) {
-            self.parent = parent
-        }
-
-        func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
-            if PetController.shared.scene.isPaused {
-                PetController.shared.scene.isPaused = false
-            }
-            guard !PetController.shared.isSpaceTraversalSimulationActive else { return }
-            let authoritativeFrameSize = PetController.shared.currentScreenFrame?.size ?? .zero
-            let raw = (authoritativeFrameSize.width > 0 && authoritativeFrameSize.height > 0)
-                ? authoritativeFrameSize
-                : (currentSize ?? parent.size)
-            let size = (raw.width > 0 && raw.height > 0) ? raw : lastValidSize
-            if size.width > 0 && size.height > 0 { lastValidSize = size }
-            #if DEBUG
-            let began = CACurrentMediaTime()
-            PetController.shared.update(atTime: time, screenSize: size)
-            FrameLog.shared.add(at: began, work: CACurrentMediaTime() - began)
-            #else
-            PetController.shared.update(atTime: time, screenSize: size)
-            #endif
-
-            // Only reconfigure SCNView's display link on the main thread when the target FPS actually changes,
-            // preventing per-frame main/render-thread contention and frame-pacing stutter.
-            let desiredFPS = PetController.shared.preferredFramesPerSecond
-            if desiredFPS != lastAppliedFPS, let scnView = renderer as? SCNView {
-                lastAppliedFPS = desiredFPS
-                DispatchQueue.main.async { [weak scnView] in
-                    guard let scnView, scnView.preferredFramesPerSecond != desiredFPS else { return }
-                    scnView.preferredFramesPerSecond = desiredFPS
-                }
-            }
-        }
-
-        func renderer(_ renderer: SCNSceneRenderer, didApplyAnimationsAtTime time: TimeInterval) {
-            PetController.shared.applySurfaceContactAndRootStabilization()
+        init(pet: PetController, width: CGFloat) {
+            let radius = 180 * max(pet.characterNode.scale.x, 0.05)
+            let x = pet.characterNode.position.x
+            first = Int(floor((x - radius) / width))
+            last = Int(floor((x + radius) / width))
+            fps = pet.preferredFramesPerSecond
         }
     }
 
-    func updateNSView(_ nsView: SCNView, context: Context) {
-        context.coordinator.currentSize = size
-        if size.width > 0 && size.height > 0 {
-            context.coordinator.lastValidSize = size
+    /// Keep a handoff between simulation steps. The render callbacks never wait
+    /// on the main thread while SceneKit is evaluating the scene.
+    func changeWorld(_ change: () -> Void) {
+        lock.withLock {
+            pendingPose = nil
+            change()
         }
-        let safeSize = (size.width > 0 && size.height > 0) ? size : context.coordinator.lastValidSize
-        guard safeSize.width > 0, safeSize.height > 0 else { return }
-        let cameraNode = PetController.shared.makeCameraNode(for: desktopIndex, screenSize: safeSize)
-        nsView.pointOfView = cameraNode
-        if PetController.shared.scene.isPaused {
-            PetController.shared.scene.isPaused = false
+    }
+
+    func select(_ view: SCNSceneRenderer) {
+        lock.withLock {
+            primary = ObjectIdentifier(view)
+            lastActivity = nil
         }
-        if !nsView.isPlaying {
-            nsView.isPlaying = true
+    }
+
+    func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
+        guard lock.try() else { return }
+        defer { lock.unlock() }
+        let id = ObjectIdentifier(renderer)
+        guard time - lastTick >= 0.002, id == primary || time - lastTick > 0.05 else { return }
+        let pet = PetController.shared
+        guard let size = pet.currentScreenFrame?.size, size.width > 0, size.height > 0 else { return }
+        lastTick = time
+        pendingPose = id
+        #if DEBUG
+        let began = CACurrentMediaTime()
+        #endif
+        pet.update(atTime: time, screenSize: size)
+        #if DEBUG
+        FrameLog.shared.add(at: began, work: CACurrentMediaTime() - began)
+        #endif
+        let activity = Activity(pet: pet, width: size.width)
+        if activity != lastActivity {
+            lastActivity = activity
+            DispatchQueue.main.async { [weak self] in self?.activityChanged?(activity) }
         }
-        if !nsView.rendersContinuously {
-            nsView.rendersContinuously = true
-        }
-        let desiredFPS = PetController.shared.preferredFramesPerSecond
-        if nsView.preferredFramesPerSecond != desiredFPS {
-            nsView.preferredFramesPerSecond = desiredFPS
-            context.coordinator.lastAppliedFPS = desiredFPS
-        }
+    }
+
+    func renderer(_ renderer: SCNSceneRenderer, didApplyAnimationsAtTime time: TimeInterval) {
+        guard lock.try() else { return }
+        defer { lock.unlock() }
+        guard pendingPose == ObjectIdentifier(renderer), time == lastTick else { return }
+        pendingPose = nil
+        PetController.shared.applySurfaceContactAndRootStabilization()
     }
 }
 
-/// Secondary `SCNView` used by the destination display/Space portal window during seam crossings.
-/// Views `PetController.shared.scene` through `portalCameraNode` and NEVER sets `isPlaying = false`
-/// so the shared scene is never paused when the portal activates or deactivates.
-struct PortalCharacterView: NSViewRepresentable {
-    let size: CGSize
-    let cameraCenter: CGPoint
-    let isActive: Bool
+/// One stationary, click-through view for a single Mission Control Space.
+private final class CharacterView {
+    let window: NSWindow
+    let view: SCNView
+    private(set) var pinned = false
 
-    func makeNSView(context: Context) -> SCNView {
-        let view = SCNView(frame: CGRect(origin: .zero, size: size))
+    init(frame: CGRect) {
+        window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.backgroundColor = .clear
+        window.isOpaque = false
+        window.hasShadow = false
+        window.level = .floating
+        window.collectionBehavior = [.stationary, .fullScreenAuxiliary, .ignoresCycle]
+        window.isMovable = false
+        window.ignoresMouseEvents = true
+        window.isReleasedWhenClosed = false
+        view = SCNView(frame: CGRect(origin: .zero, size: frame.size))
+        view.autoresizingMask = [.width, .height]
         view.backgroundColor = .clear
-        view.scene = PetController.shared.scene
-        view.pointOfView = PetController.shared.getOrUpdatePortalCamera(
-            centerX: cameraCenter.x,
-            centerY: cameraCenter.y,
-            screenSize: size
-        )
         view.autoenablesDefaultLighting = false
         view.audioListener = nil
         view.loops = true
-        view.isPlaying = true
-        view.rendersContinuously = isActive
-        view.preferredFramesPerSecond = isActive ? 120 : 1
-        return view
+        window.contentView = view
+        window.setFrame(frame, display: false)
     }
 
-    func updateNSView(_ nsView: SCNView, context: Context) {
-        let safeSize = (size.width > 0 && size.height > 0) ? size : CGSize(width: 1440, height: 900)
-        nsView.pointOfView = PetController.shared.getOrUpdatePortalCamera(
-            centerX: cameraCenter.x,
-            centerY: cameraCenter.y,
-            screenSize: safeSize
-        )
-        if !nsView.isPlaying {
-            nsView.isPlaying = true
+    func place(on display: WorldDisplaySlice, index: Int, camera: SCNNode) {
+        let id = display.spaceIDs[index]
+        let resized = window.frame != display.frame
+        if resized { window.setFrame(display.frame, display: false) }
+        if !pinned || resized {
+            // Order the window before pinning so it has a WindowServer ID. A failed
+            // inactive pin must never show a second character on the active Space.
+            window.title = "Pet Overlay \(id)"
+            if id < 0 { window.collectionBehavior.insert(.canJoinAllSpaces) }
+            window.orderFrontRegardless()
+            pinned = id < 0 || NativeSpacesController.shared.pinOverlay(window.windowNumber, to: id)
+            if !pinned {
+                window.orderOut(nil)
+                guard index == display.visibleSpaceIndex else { return }
+                window.collectionBehavior.insert(.moveToActiveSpace)
+                window.orderFrontRegardless()
+                window.collectionBehavior.remove(.moveToActiveSpace)
+            }
         }
-        if nsView.rendersContinuously != isActive {
-            nsView.rendersContinuously = isActive
+        if view.scene == nil {
+            view.scene = PetController.shared.scene
+            view.isPlaying = true
         }
-        let desiredFPS = isActive ? 120 : 1
-        if nsView.preferredFramesPerSecond != desiredFPS {
-            nsView.preferredFramesPerSecond = desiredFPS
+        view.pointOfView = camera
+    }
+
+    func render(at fps: Int, live: Bool) {
+        if view.rendersContinuously != live { view.rendersContinuously = live }
+        let rate = live ? fps : 1
+        if view.preferredFramesPerSecond != rate { view.preferredFramesPerSecond = rate }
+    }
+
+    func close() {
+        view.delegate = nil
+        view.rendersContinuously = false
+        window.orderOut(nil)
+        window.close()
+    }
+}
+
+/// Each display owns a strip of Desktops. Keep the strip for the current display
+/// and one extra camera across a physical seam while the pet is crossing it.
+final class WorldOverlays {
+    let driver = WorldSceneDriver()
+    private var views: [Int: CharacterView] = [:]
+    private var display: WorldDisplaySlice?
+    private var portal: CharacterView?
+    private var portalSpaceID: Int?
+
+    var activeWindow: NSWindow? {
+        guard let display else { return nil }
+        return views[display.spaceIDs[display.visibleSpaceIndex]]?.window
+    }
+
+    init() {
+        driver.activityChanged = { [weak self] activity in self?.updateRendering(activity) }
+    }
+
+    func show(_ next: WorldDisplaySlice, arriving: Bool = false) {
+        let pet = PetController.shared
+        let changingDisplay = display?.hardwareDisplayID != next.hardwareDisplayID
+        let old = display
+        display = next
+        for id in Array(views.keys) where changingDisplay || !next.spaceIDs.contains(id) {
+            views.removeValue(forKey: id)?.close()
+            pet.removeSpaceCamera(spaceID: id)
         }
+
+        // Reuse the destination drawable for the new primary camera. Its first
+        // frame is already visible, so there is no timed portal teardown.
+        let active = next.visibleSpaceIndex
+        if arriving, let portal, portalSpaceID == next.spaceIDs[active] {
+            views[next.spaceIDs[active]] = portal
+            self.portal = nil
+            portalSpaceID = nil
+        }
+        hidePortal()
+        pet.scene.isPaused = false
+        for index in [active] + next.spaceIDs.indices.filter({ $0 != active }) {
+            let id = next.spaceIDs[index]
+            let slot = views[id] ?? CharacterView(frame: next.frame)
+            views[id] = slot
+            if !slot.pinned || old?.frame != next.frame || old?.spaceID(atLocalIndex: index) != id || arriving {
+                let camera = pet.getOrUpdateSpaceCamera(spaceID: id, desktopIndex: index, screenSize: next.frame.size)
+                slot.place(on: next, index: index, camera: camera)
+            }
+            if index == active { driver.select(slot.view) }
+            slot.view.delegate = driver
+        }
+        updateRendering(.init(pet: pet, width: next.screenWidth))
+    }
+
+    private func updateRendering(_ activity: WorldSceneDriver.Activity) {
+        guard let display else { return }
+        let active = display.visibleSpaceIndex
+        let live = min(active - 1, activity.first)...max(active + 1, activity.last)
+        for (index, id) in display.spaceIDs.enumerated() {
+            views[id]?.render(at: activity.fps, live: live.contains(index))
+        }
+        portal?.render(at: activity.fps, live: true)
+    }
+
+    func showPortal(on target: WorldDisplaySlice, geometry: DisplayTraversalGeometry) {
+        hidePortal()
+        let center = geometry.portalCameraCenterInSourceScene
+        let pet = PetController.shared
+        let camera = pet.getOrUpdatePortalCamera(centerX: center.x, centerY: center.y, screenSize: target.frame.size)
+        let slot = CharacterView(frame: target.frame)
+        slot.place(on: target, index: target.visibleSpaceIndex, camera: camera)
+        slot.view.delegate = driver
+        slot.render(at: pet.preferredFramesPerSecond, live: true)
+        portal = slot
+        portalSpaceID = target.spaceIDs[target.visibleSpaceIndex]
+    }
+
+    func finishOnPortal() {
+        guard let portal else { return }
+        driver.select(portal.view)
+    }
+
+    func hidePortal() {
+        portal?.close()
+        portal = nil
+        portalSpaceID = nil
+    }
+
+    func close() {
+        hidePortal()
+        for slot in views.values { slot.close() }
+        views.removeAll()
+        PetController.shared.removeAllSpaceCameras()
     }
 }

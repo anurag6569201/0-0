@@ -149,11 +149,13 @@ final class CostumeMaker {
         self.home = home
         var sample = BodySample()
         var seen = Set<simd_int3>()
+        // Asking a source for its data copies all of it, so that happens once and not for every point.
+        let pointData = points.data, normalData = normals.data
         for i in 0..<points.vectorCount {
-            let p = Self.vector(points, i)
+            let p = Self.vector(points, in: pointData, i)
             guard p.y > 90, p.y < 142, abs(p.x) < 20, seen.insert(simd_int3(p * 20)).inserted else { continue }
             sample.points.append(p)
-            sample.normals.append(Self.vector(normals, i))
+            sample.normals.append(Self.vector(normals, in: normalData, i))
             sample.corners.append(i)
         }
         self.rawBody = sample
@@ -199,8 +201,8 @@ final class CostumeMaker {
 
     // MARK: - Rigging Helpers
 
-    private static func vector(_ source: SCNGeometrySource, _ i: Int) -> simd_float3 {
-        source.data.withUnsafeBytes { bytes in
+    private static func vector(_ source: SCNGeometrySource, in data: Data, _ i: Int) -> simd_float3 {
+        data.withUnsafeBytes { bytes in
             let start = source.dataOffset + i * source.dataStride
             func part(_ k: Int) -> Float {
                 source.bytesPerComponent == 8
@@ -262,16 +264,17 @@ final class CostumeMaker {
 
     private func soft(_ solid: Solid, _ material: SCNMaterial, conflict: Accessory? = nil, guide: (Int) -> Int) -> (SCNNode, SCNNode, Accessory?)? {
         let weights = skinner.boneWeights, bones = skinner.boneIndices, count = weights.componentsPerVector
+        let weightData = weights.data, boneData = bones.data
         var newWeights: [Float] = [], newBones: [UInt16] = []
         var known: [Int: ([Float], [UInt16])] = [:]
         for i in solid.points.indices {
             let corner = guide(i)
             if known[corner] == nil {
                 let all: [(weight: Float, bone: UInt16)] = (0..<count).map { k in
-                    let weight = weights.data.withUnsafeBytes {
+                    let weight = weightData.withUnsafeBytes {
                         $0.loadUnaligned(fromByteOffset: weights.dataOffset + corner * weights.dataStride + k * 4, as: Float.self)
                     }
-                    let bone = bones.data.withUnsafeBytes { bytes -> UInt16 in
+                    let bone = boneData.withUnsafeBytes { bytes -> UInt16 in
                         let start = bones.dataOffset + corner * bones.dataStride + k * bones.bytesPerComponent
                         return bones.bytesPerComponent == 1 ? UInt16(bytes[start]) : bytes.loadUnaligned(fromByteOffset: start, as: UInt16.self)
                     }

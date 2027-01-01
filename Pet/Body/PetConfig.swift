@@ -75,8 +75,8 @@ struct PetConfig {
     
     // MARK: - Fall Physics
     static let fallSpeed: CGFloat = 400.0 // Initial fall speed or legacy constant
-    static let gravity: CGFloat = 1500.0 // Acceleration downwards (points/s²)
-    static let maxFallSpeed: CGFloat = 2000.0 // Terminal velocity
+    static var gravity: CGFloat { BodyPhysics.gravity * max(characterScale.x, 0.05) }
+    static var maxFallSpeed: CGFloat { 2000.0 * max(characterScale.x, 0.05) }
     
     // MARK: - Positions
     static func startPos(for size: CGSize) -> SCNVector3 {
@@ -181,12 +181,6 @@ struct PetConfig {
     static let landingImpactSpeedMultiplier: Double = 2.0
     /// Timestamp (in seconds) within the landing impact audio file where the actual impact strike begins.
     static let landingImpactAudioStrikeOffset: TimeInterval = 0.844
-    /// Unscaled base fall duration from top of the screen to ground at 1.0x speed.
-    static let petDropBaseFallDuration: TimeInterval = 0.844
-    /// Effective fall duration scaled by landingImpactSpeedMultiplier.
-    static var petDropFallDuration: TimeInterval {
-        petDropBaseFallDuration / max(0.1, landingImpactSpeedMultiplier)
-    }
     
     // MARK: - Idle Animation Settings
     static let idleTimeout: TimeInterval = 5.0

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Dock Fight looks for your friend’s Mac when you open or join a room.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_dockfight._tcp</string>
+	</array>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>pet.dock-fight.ghost</string>
+			<key>UTTypeDescription</key>
+			<string>Dock Fight Ghost</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.json</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>dockghost</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>

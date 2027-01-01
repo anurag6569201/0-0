@@ -1,6 +1,26 @@
 import CoreGraphics
 import Foundation
 
+/// Vertical motion in model centimetres and seconds. Convert to screen points once, at the boundary.
+nonisolated enum BodyPhysics {
+    static let gravity: CGFloat = 981
+
+    static func fallTime(height: CGFloat, scale: CGFloat) -> CGFloat {
+        sqrt(2 * max(height, 0) / (gravity * max(scale, 0.05)))
+    }
+
+    /// Distance travelled during one frame, with an optional terminal speed.
+    static func fallStep(speed: CGFloat, deltaTime: CGFloat, scale: CGFloat, terminalSpeed: CGFloat) -> (distance: CGFloat, speed: CGFloat) {
+        let dt = max(deltaTime, 0)
+        let acceleration = gravity * max(scale, 0.05)
+        let initial = min(speed, terminalSpeed)
+        let accelerating = min(dt, max((terminalSpeed - initial) / acceleration, 0))
+        let distance = initial * accelerating + acceleration * accelerating * accelerating / 2
+            + terminalSpeed * (dt - accelerating)
+        return (distance, min(initial + acceleration * dt, terminalSpeed))
+    }
+}
+
 /// How a person gets from one place to another: walking, jogging or running, whichever suits the speed.
 /// Everything is in centimetres and seconds.
 nonisolated enum Gait: Equatable, Sendable {

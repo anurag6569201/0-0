@@ -19,6 +19,7 @@ private struct PetMenu: View {
         Button("Show or Hide") { PetActions.summonPet() }
         Divider()
         Button("Kick the Front Window") { KickCommand.run() }
+        Button("Dock Fight…") { FightGame.shared.open() }
         if !KickCommand.canSeeWindows {
             Button("Show Real Window Contents…") { KickCommand.allowSeeingWindows() }
         }

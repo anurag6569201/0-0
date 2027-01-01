@@ -93,6 +93,11 @@ final class Wardrobe: ObservableObject {
             ?? firstCustom(of: figure)
     }
 
+    /// What somebody has put together for this character, if they have.
+    static func own(of figure: Figure) -> Outfit? {
+        UserDefaults.standard.data(forKey: key("customOutfit", figure)).flatMap { try? JSONDecoder().decode(Outfit.self, from: $0) }
+    }
+
     static let customID = "custom"
     private static func firstCustom(of figure: Figure) -> Outfit {
         var outfit = figure.outfits[min(2, figure.outfits.count - 1)]

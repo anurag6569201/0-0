@@ -58,16 +58,25 @@ final class NativeSpacesController: @unchecked Sendable {
 
     /// Lightweight, in-process topology snapshot (does not enumerate per-Space window lists).
     nonisolated func getSpaceTopologySnapshot() -> (
+        hardwareIDs: [CGDirectDisplayID],
         visibleSpacesByDisplay: [Int: Int],
         spaceIDsByDisplay: [Int: [Int]],
         focusedDisplayID: Int
     )? {
         guard let snap = rawSpacesSnapshot(includeWindowIDs: false) else { return nil }
         return (
+            hardwareIDs: snap.hardwareIDs,
             visibleSpacesByDisplay: snap.visibleSpacesByDisplay,
             spaceIDsByDisplay: snap.spaceIDsByDisplay,
             focusedDisplayID: snap.focusedDisplayID
         )
+    }
+
+    /// Pin an overlay by identity. A Space can change index during a Mission Control animation.
+    nonisolated func pinOverlay(_ windowID: Int, to spaceID: Int) -> Bool {
+        guard windowID > 0, spaceID > 0, let symbols,
+              symbols.moveWindow(windowID, toSpace: spaceID) else { return false }
+        return symbols.spaceIDs(forWindow: windowID) == [spaceID]
     }
 
     /// Returns the global 1-based Space index and 1-based display index.
@@ -203,6 +212,7 @@ final class NativeSpacesController: @unchecked Sendable {
             ?? spaceRecords[0]
 
         return RawSpacesSnapshot(
+            hardwareIDs: displayIDs,
             spaceRecords: spaceRecords,
             visibleSpacesByDisplay: visibleSpacesByDisplay,
             focusedSpaceIndex: focused.index,
@@ -349,6 +359,7 @@ private nonisolated struct RawSpaceRecord: Sendable {
 }
 
 private nonisolated struct RawSpacesSnapshot: Sendable {
+    let hardwareIDs: [CGDirectDisplayID]
     let spaceRecords: [RawSpaceRecord]
     let visibleSpacesByDisplay: [Int: Int]
     let focusedSpaceIndex: Int

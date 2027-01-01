@@ -144,7 +144,15 @@ final class LandingImpactAnimation {
 
     /// Starts playing the descent whoosh leading up to the impact transient.
     func startFallingAudio(fallDuration: TimeInterval) {
-        audioQueue.async { self.startFallingAudioNow(fallDuration: fallDuration) }
+        guard KickSounds.isOn else { return }
+        #if DEBUG
+        guard !KickSounds.isSilent else { return }
+        #endif
+        let whooshDuration = PetConfig.landingImpactAudioStrikeOffset / max(0.1, PetConfig.landingImpactSpeedMultiplier)
+        let wait = max(0, fallDuration - whooshDuration)
+        audioQueue.asyncAfter(deadline: .now() + wait) {
+            self.startFallingAudioNow(fallDuration: min(fallDuration, whooshDuration))
+        }
     }
 
     private func startFallingAudioNow(fallDuration: TimeInterval) {
@@ -174,6 +182,9 @@ final class LandingImpactAnimation {
     /// to the impact strike transient so there is zero delay at character contact.
     func playImpactSound() {
         guard KickSounds.isOn else { return }
+        #if DEBUG
+        guard !KickSounds.isSilent else { return }
+        #endif
         audioQueue.async { self.playImpactSoundNow() }
     }
 

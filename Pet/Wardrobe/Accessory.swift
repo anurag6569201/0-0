@@ -147,20 +147,22 @@ final class AccessoryMaker {
         self.skinner = skinner
         self.home = home
         var body = Body()
+        // Asking a source for its data copies all of it, so that happens once and not for every point.
+        let pointData = points.data, normalData = normals.data
         // The upper body is enough. The corners of neighbouring triangles are the same points, so most can be left out.
         var seen = Set<simd_int3>()
         for i in stride(from: 0, to: points.vectorCount, by: 1) {
-            let p = Self.vector(points, i)
+            let p = Self.vector(points, in: pointData, i)
             guard p.y > 104, p.y < 136, abs(p.x) < 17, seen.insert(simd_int3(p * 20)).inserted else { continue }
             body.points.append(p)
-            body.normals.append(Self.vector(normals, i))
+            body.normals.append(Self.vector(normals, in: normalData, i))
             body.corners.append(i)
         }
         self.body = body
     }
 
-    private static func vector(_ source: SCNGeometrySource, _ i: Int) -> simd_float3 {
-        source.data.withUnsafeBytes { bytes in
+    private static func vector(_ source: SCNGeometrySource, in data: Data, _ i: Int) -> simd_float3 {
+        data.withUnsafeBytes { bytes in
             let start = source.dataOffset + i * source.dataStride
             func part(_ k: Int) -> Float {
                 source.bytesPerComponent == 8
@@ -194,14 +196,15 @@ final class AccessoryMaker {
     /// Something soft that bends the way the body below it does. `guide` has the point of the body each point follows.
     private func soft(_ solid: Solid, _ material: SCNMaterial, guide: (Int) -> Int) -> (SCNNode, SCNNode)? {
         let weights = skinner.boneWeights, bones = skinner.boneIndices, count = weights.componentsPerVector
+        let weightData = weights.data, boneData = bones.data
         var newWeights: [Float] = [], newBones: [UInt16] = []
         var known: [Int: ([Float], [UInt16])] = [:]
         for i in solid.points.indices {
             let corner = guide(i)
             if known[corner] == nil {
                 let all: [(weight: Float, bone: UInt16)] = (0..<count).map { k in
-                    let weight = weights.data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: weights.dataOffset + corner * weights.dataStride + k * 4, as: Float.self) }
-                    let bone = bones.data.withUnsafeBytes { bytes -> UInt16 in
+                    let weight = weightData.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: weights.dataOffset + corner * weights.dataStride + k * 4, as: Float.self) }
+                    let bone = boneData.withUnsafeBytes { bytes -> UInt16 in
                         let start = bones.dataOffset + corner * bones.dataStride + k * bones.bytesPerComponent
                         return bones.bytesPerComponent == 1 ? UInt16(bytes[start]) : bytes.loadUnaligned(fromByteOffset: start, as: UInt16.self)
                     }

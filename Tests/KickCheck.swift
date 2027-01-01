@@ -74,6 +74,7 @@ struct KickCheck {
         check(badPull == 0, "those are pulled down from beside them, never from underneath if there is room (\(badPull), \(under) too wide for that)")
 
         checkRunning()
+        checkFalls()
         checkGlass()
         checkRope(scale: scale)
 
@@ -114,6 +115,26 @@ struct KickCheck {
         check(notFlat == 0, "they end up flat on the floor, or leaning on a side of the screen (\(leaning))")
         if failures > 0 { print("\(failures) failed"); exit(1) }
         print("all passed")
+    }
+
+    static func checkFalls() {
+        let scale: CGFloat = 1.75
+        let height: CGFloat = 800
+        let duration = BodyPhysics.fallTime(height: height, scale: scale)
+        let recoveredHeight = BodyPhysics.gravity * scale * duration * duration / 2
+        check(abs(recoveredHeight - height) < 0.001, "drop time reaches the floor under shared gravity")
+
+        var travelled: CGFloat = 0, speed: CGFloat = 0
+        for _ in 0..<60 {
+            let step = BodyPhysics.fallStep(speed: speed, deltaTime: 1 / 60, scale: scale, terminalSpeed: 2000 * scale)
+            travelled += step.distance
+            speed = step.speed
+        }
+        check(abs(travelled - BodyPhysics.gravity * scale / 2) < 0.001, "frame by frame falls match the ballistic trajectory")
+        let terminal = BodyPhysics.fallStep(speed: 1999, deltaTime: 1, scale: 1, terminalSpeed: 2000)
+        check(terminal.speed == 2000 && terminal.distance < 2000, "terminal speed is reached without a position jump")
+        let leap = BodyPhysics.fallStep(speed: -400, deltaTime: 1 / 60, scale: 1, terminalSpeed: 2000)
+        check(leap.distance < 0 && leap.speed > -400, "an upward leap rises until gravity reverses it")
     }
 
     /// Runs every distance, for a kick and for following the cursor, and checks the steps against what people do.

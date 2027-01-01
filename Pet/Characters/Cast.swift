@@ -25,6 +25,8 @@ nonisolated struct FigureBody: @unchecked Sendable {
     }
     private let weights: SCNGeometrySource
     private let indices: SCNGeometrySource
+    /// What hangs on this body and moves by itself.
+    private let loose: [Strands.Shape]
 
     init?(_ figure: Figure) {
         guard let packed = figure.file(Figure.bodyFile).flatMap({ try? Data(contentsOf: $0) }),
@@ -42,8 +44,20 @@ nonisolated struct FigureBody: @unchecked Sendable {
             )
         }
         let points = source(.vertex, 3, 4), normals = source(.normal, 3, 4), places = source(.texcoord, 2, 4)
-        weights = source(.boneWeights, 4, 4)
-        indices = source(.boneIndices, 4, 2, isFloat: false)
+        var carried = source(.boneWeights, 4, 4), carriers = source(.boneIndices, 4, 2, isFloat: false)
+        loose = Strands.shapes(of: figure)
+        if !loose.isEmpty {
+            func read<Item>(_ data: Data, _ kind: Item.Type) -> [Item] { data.withUnsafeBytes { bytes in (0..<(bytes.count / MemoryLayout<Item>.stride)).map { bytes.loadUnaligned(fromByteOffset: $0 * MemoryLayout<Item>.stride, as: Item.self) } } }
+            let places = read(points.data, Float.self), corners = read(data.subdata(in: offset..<(offset + info.triangles * 12)), UInt32.self)
+            var much = read(carried.data, simd_float4.self), which = read(carriers.data, SIMD4<UInt16>.self)
+            Strands.take(
+                loose, points: (0..<count).map { simd_float3(places[$0 * 3], places[$0 * 3 + 1], places[$0 * 3 + 2]) }, triangles: corners,
+                bones: info.bones.map { "mixamorig_\($0.name)" }, weights: &much, indices: &which
+            )
+            carried = SCNGeometrySource(data: much.withUnsafeBytes { Data($0) }, semantic: .boneWeights, vectorCount: count, usesFloatComponents: true, componentsPerVector: 4, bytesPerComponent: 4, dataOffset: 0, dataStride: 16)
+            carriers = SCNGeometrySource(data: which.withUnsafeBytes { Data($0) }, semantic: .boneIndices, vectorCount: count, usesFloatComponents: false, componentsPerVector: 4, bytesPerComponent: 2, dataOffset: 0, dataStride: 8)
+        }
+        (weights, indices) = (carried, carriers)
         geometry = SCNGeometry(
             sources: [points, normals, places],
             elements: [SCNGeometryElement(
@@ -60,19 +74,27 @@ nonisolated struct FigureBody: @unchecked Sendable {
         }
     }
 
-    /// The body on the bones that `first` hangs on. Nil when one of them is missing.
-    func node(sharing first: SCNSkinner) -> SCNNode? {
+    /// The skin as it was read, for measuring it.
+    var names: [String] { bones.map(\.name) }
+    var inverses: [simd_float4x4] { bones.map { simd_float4x4($0.inverse) } }
+    var carried: SCNGeometrySource { weights }
+    var carriers: SCNGeometrySource { indices }
+
+    /// The body on the bones that `first` hangs on, and what is loose on it. Nil when one of them is missing.
+    func node(sharing first: SCNSkinner) -> (node: SCNNode, strands: Strands?)? {
         let known = Dictionary(first.bones.compactMap { bone in bone.name.map { ($0, bone) } }, uniquingKeysWith: { a, _ in a })
         let used = bones.compactMap { known[$0.name] }
         guard used.count == bones.count else { return nil }
         let node = SCNNode(geometry: geometry)
         node.castsShadow = true
+        let strands = loose.isEmpty ? nil : Strands(loose, bones: known, inverses: rests), joints = strands?.joints ?? []
         let skinner = SCNSkinner(
-            baseGeometry: geometry, bones: used, boneInverseBindTransforms: bones.map { NSValue(scnMatrix4: $0.inverse) }, boneWeights: weights, boneIndices: indices
+            baseGeometry: geometry, bones: used + joints.map(\.node), boneInverseBindTransforms: (bones.map(\.inverse) + joints.map(\.inverse)).map { NSValue(scnMatrix4: $0) },
+            boneWeights: weights, boneIndices: indices
         )
         skinner.skeleton = first.skeleton
         node.skinner = skinner
-        return node
+        return (node, strands)
     }
 }
 
@@ -81,9 +103,11 @@ nonisolated struct FigureBody: @unchecked Sendable {
 /// All moves turn the joints of the first character's skeleton. Every joint hangs from a node of its own that can be
 /// moved, which gives each bone the length it has in whoever is on stage. So everyone keeps the body they were
 /// modelled with, and nothing gets stretched.
-final class Cast {
+nonisolated final class Cast {
     private let first: SCNNode
-    private var bodies: [String: (node: SCNNode, shifts: [String: simd_float3], rests: [String: simd_float4x4])] = [:]
+    private var bodies: [String: (node: SCNNode, strands: Strands?, shifts: [String: simd_float3], rests: [String: simd_float4x4])] = [:]
+    /// What is loose on whoever is on stage.
+    private(set) var strands: Strands?
     private var mounts: [String: SCNNode] = [:]
 
     /// `first` is the node with the first character's skin. Characters without a body of their own use it too.
@@ -104,31 +128,22 @@ final class Cast {
 
     /// Adds a body that is not seen yet.
     func add(_ body: FigureBody, as figure: Figure, material: SCNMaterial) -> Bool {
-        guard bodies[figure.id] == nil, let skinner = first.skinner, let node = body.node(sharing: skinner) else { return false }
+        guard bodies[figure.id] == nil, let skinner = first.skinner, let (node, strands) = body.node(sharing: skinner) else { return false }
         body.geometry.materials = [material]
         node.isHidden = true
         first.parent?.addChildNode(node)
-        bodies[figure.id] = (node, body.shifts, body.rests)
+        bodies[figure.id] = (node, strands, body.shifts, body.rests)
         return true
     }
 
     /// Changes who is on stage. Call between two frames.
     func show(_ figure: Figure) {
         let shown = bodies[figure.id]?.node ?? first
+        strands = bodies[figure.id]?.strands
         first.isHidden = shown !== first
         for body in bodies.values { body.node.isHidden = shown !== body.node }
         let shifts = bodies[figure.id]?.shifts ?? [:]
         for (name, mount) in mounts { mount.simdPosition = shifts[name] ?? .zero }
-    }
-
-    /// What keeps the arms and legs of `figure` out of the rest of the body.
-    func solid(_ figure: Figure) -> SolidBody? {
-        guard let skinner = first.skinner, let shape = SolidShape(figure) else { return nil }
-        let bones = Dictionary(skinner.bones.compactMap { bone in bone.name.map { ($0, bone) } }, uniquingKeysWith: { a, _ in a })
-        let own = Dictionary(zip(skinner.bones, skinner.boneInverseBindTransforms ?? []).compactMap { bone, rest in
-            bone.name.map { ($0, simd_float4x4(rest.scnMatrix4Value)) }
-        }, uniquingKeysWith: { a, _ in a })
-        return SolidBody(shape: shape, bones: bones, rests: bodies[figure.id]?.rests ?? own)
     }
 
     /// Where the sole is below a joint when `figure` stands at rest, as seen from that joint. Nil for those with the

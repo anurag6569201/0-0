@@ -42,6 +42,7 @@ struct DisplayTraversalGeometry: Equatable, Sendable {
     let destination: CGRect
     let sourceSpace: Int
     let destinationSpace: Int
+    let scale: CGFloat
     let direction: DisplaySeamDirection
     let movingRight: Bool
     let margin: CGFloat
@@ -74,6 +75,15 @@ struct DisplayTraversalGeometry: Equatable, Sendable {
         direction.isHorizontal && verticalOffset <= -195.0
     }
 
+    /// A step up starts a hand's reach before the wall. On a step down, gravity
+    /// takes over as soon as the pet leaves the floor of the source monitor.
+    func approachX(reach: CGFloat) -> CGFloat {
+        guard isElevatedSeam || isDepressedSeam else { return departureX }
+        let edge = CGFloat(sourceSpace + (movingRight ? 1 : 0)) * source.width
+        let inset = isElevatedSeam ? min(reach, source.width / 2) : 0
+        return edge + (movingRight ? -inset : inset)
+    }
+
     init(
         source: CGRect,
         destination: CGRect,
@@ -94,7 +104,8 @@ struct DisplayTraversalGeometry: Equatable, Sendable {
         self.verticalOffset = vOffset
 
         let safeScale = max(scale, 0.05)
-        let bezelMargin = 100.0 * safeScale
+        self.scale = safeScale
+        let bezelMargin = min(100.0 * safeScale, destination.width * 0.45)
         self.margin = bezelMargin
 
         let sourceWidth = max(source.width, 1)
@@ -159,8 +170,10 @@ struct DisplayTraversalGeometry: Equatable, Sendable {
             let desiredGlobalX = preferredGlobalPoint?.x ?? ((overlapRange.lowerBound + overlapRange.upperBound) * 0.5)
             let seamGlobalX = min(max(desiredGlobalX, overlapRange.lowerBound), overlapRange.upperBound)
 
-            let sourceLocalX = min(max(seamGlobalX - source.minX, edgePadding), max(sourceWidth - edgePadding, edgePadding))
-            let destinationLocalX = min(max(seamGlobalX - destination.minX, edgePadding), max(destinationWidth - edgePadding, edgePadding))
+            // Both cameras must use the same global X, even for a narrow overlap
+            // where there isn't enough room for the usual edge padding.
+            let sourceLocalX = min(max(seamGlobalX - source.minX, 0), sourceWidth)
+            let destinationLocalX = min(max(seamGlobalX - destination.minX, 0), destinationWidth)
 
             self.movingRight = destination.midX >= source.midX
             self.departureX = sourceSpaceBaseX + sourceLocalX
@@ -203,14 +216,14 @@ struct DisplayTraversalGeometry: Equatable, Sendable {
             dy = -overlapY
         }
 
-        // If the two screens share horizontal overlap and one sits above or below the other
-        // (like the iPad under the left monitor in Arrange Displays), treat the seam as vertical!
-        if overlapX > 24 && (destination.maxY <= source.minY + 24 || destination.minY >= source.maxY - 24) {
+        // Any positive length of shared edge is traversable. A single corner
+        // isn't an edge, even when the two displays are very close together.
+        if overlapX > 0 && overlapY <= 0 {
             return destination.midY < source.midY ? .below : .above
         }
 
         // If the two screens share vertical overlap and sit side by side, treat as horizontal.
-        if overlapY > 24 && (destination.minX >= source.maxX - 24 || destination.maxX <= source.minX + 24) {
+        if overlapY > 0 && overlapX <= 0 {
             return destination.midX >= source.midX ? .right : .left
         }
 
@@ -266,7 +279,7 @@ struct DisplayTraversalGeometry: Equatable, Sendable {
         let localDestX = sourceWorldX - portalMinX
         let localDestY = sourceY - portalMinY
 
-        let clampedLocalX = min(max(localDestX, 24), max(destWidth - 24, 24))
+        let clampedLocalX = min(max(localDestX, 0), destWidth)
         let destWorldX = CGFloat(destinationSpace) * destWidth + clampedLocalX
         let destY: CGFloat
         switch direction {
@@ -448,10 +461,7 @@ struct PetWorldTopology: Equatable, Sendable {
     }
 
     func display(containingPoint point: CGPoint) -> WorldDisplaySlice? {
-        if let exact = displays.first(where: {
-            point.x >= $0.frame.minX && point.x <= $0.frame.maxX &&
-            point.y >= $0.frame.minY && point.y <= $0.frame.maxY
-        }) {
+        if let exact = displays.first(where: { $0.frame.contains(point) }) {
             return exact
         }
         return displays.min(by: {
@@ -478,15 +488,20 @@ struct PetWorldTopology: Equatable, Sendable {
             return finalDestinationDisplay
         }
 
-        if sharesDirectSeam(sourceDisplay.frame, finalDestinationDisplay.frame) {
-            return finalDestinationDisplay
-        }
-
-        for candidate in displays where candidate.hardwareDisplayID != sourceDisplay.hardwareDisplayID
-            && candidate.hardwareDisplayID != finalDestinationDisplay.hardwareDisplayID {
-            if sharesDirectSeam(sourceDisplay.frame, candidate.frame)
-                && sharesDirectSeam(candidate.frame, finalDestinationDisplay.frame) {
-                return candidate
+        // Breadth first, carrying the first step of each path. Even a long
+        // chain of monitors must be visited one physical seam at a time.
+        var visited: Set<UInt32> = [sourceDisplay.hardwareDisplayID]
+        var queue: [(display: WorldDisplaySlice, first: WorldDisplaySlice?)] = [(sourceDisplay, nil)]
+        var index = 0
+        while index < queue.count {
+            let step = queue[index]
+            index += 1
+            for candidate in displays where !visited.contains(candidate.hardwareDisplayID)
+                && sharesDirectSeam(step.display.frame, candidate.frame) {
+                let next = step.first ?? candidate
+                if candidate.hardwareDisplayID == finalDestinationDisplay.hardwareDisplayID { return next }
+                visited.insert(candidate.hardwareDisplayID)
+                queue.append((candidate, next))
             }
         }
 
@@ -498,7 +513,7 @@ struct PetWorldTopology: Equatable, Sendable {
         let overlapY = min(a.maxY, b.maxY) - max(a.minY, b.minY)
         let horizontalGap = max(0, max(a.minX - b.maxX, b.minX - a.maxX))
         let verticalGap = max(0, max(a.minY - b.maxY, b.minY - a.maxY))
-        return (overlapY > 24 && horizontalGap <= maxGap) || (overlapX > 24 && verticalGap <= maxGap)
+        return (overlapY > 0 && horizontalGap <= maxGap) || (overlapX > 0 && verticalGap <= maxGap)
     }
 
     /// Reconciles the pet's current display, Space, and position when the world grows or shrinks.
@@ -521,7 +536,7 @@ struct PetWorldTopology: Equatable, Sendable {
         if let byHardware = display(forHardwareID: previousHardwareDisplayID) {
             resolvedDisplay = byHardware
             didChangeDisplay = false
-        } else if let prevFrame = previousScreenFrame, let byFrame = display(matchingFrame: prevFrame) {
+        } else if previousHardwareDisplayID == 0, let prevFrame = previousScreenFrame, let byFrame = display(matchingFrame: prevFrame) {
             resolvedDisplay = byFrame
             didChangeDisplay = false
         } else if let byID = display(forDisplayID: previousDisplayID), previousHardwareDisplayID == 0 {

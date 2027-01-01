@@ -71,6 +71,7 @@ final class MacPetEnvironment {
     }
 
     func getSpaceTopologySnapshot() -> (
+        hardwareIDs: [CGDirectDisplayID],
         visibleSpacesByDisplay: [Int: Int],
         spaceIDsByDisplay: [Int: [Int]],
         focusedDisplayID: Int
