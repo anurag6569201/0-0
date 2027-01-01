@@ -18,7 +18,7 @@ nonisolated enum FightCheck {
         let everyone = Figure.all.filter(\.isInstalled).compactMap { FighterKit($0, library: library) }
         guard everyone.count == Figure.all.count else { print("FAIL only \(everyone.count) of \(Figure.all.count) characters are there"); return false }
         var parts: [(name: String, run: @Sendable () async -> [Line])] = [
-            ("reach", { await reach(everyone) }), ("motion", { await motion(everyone) }), ("look", { await look(everyone) }), ("falls", { await RoomyThread.result { falls(everyone) } }), ("flights", { await flights(everyone) }), ("floor", { await floor(everyone) }), ("joints", { await joints(everyone) }), ("solid", { await solid(everyone) }), ("sides", { await sides(everyone) }), ("balance", { await balance(everyone, games: games) }), ("ladder", { await ladder(everyone) }),
+            ("reach", { await reach(everyone) }), ("motion", { await motion(everyone) }), ("look", { await look(everyone) }), ("falls", { await RoomyThread.result { falls(everyone) } }), ("flights", { await flights(everyone) }), ("floor", { await floor(everyone) }), ("stomp", { await RoomyThread.result { stomp(everyone) } }), ("joints", { await joints(everyone) }), ("solid", { await solid(everyone) }), ("sides", { await sides(everyone) }), ("balance", { await balance(everyone, games: games) }), ("ladder", { await ladder(everyone) }),
             ("bosses", { await bosses(everyone, games: games * 2) }), ("same", { await RoomyThread.result { same(everyone) } }), ("duel", { await RoomyThread.result { duel(everyone) } }),
             ("ghost", { await RoomyThread.result { ghost(everyone) } }), ("powers", { await RoomyThread.result { powers(everyone) } }),
             ("training", { await RoomyThread.result { training(everyone) } }),
@@ -40,11 +40,11 @@ nonisolated enum FightCheck {
         return bad == 0
     }
 
-    /// Five apps and a power, different for every number.
+    /// Nine apps and a power, different for every number.
     static func loadout(_ number: Int) -> Fighter.Loadout {
         let all = AppPower.allCases
         return Fighter.Loadout(
-            slots: (0..<5).map { n in let power = all[(number * 3 + n * 4) % all.count]; return AppSlot(bundleID: "app.\(power.rawValue)", name: power.name, power: power) },
+            slots: (0..<9).map { n in let power = all[(number * 3 + n * 4) % all.count]; return AppSlot(bundleID: "app.\(power.rawValue)", name: power.name, power: power) },
             power: MacPower.allCases[number % MacPower.allCases.count]
         )
     }
@@ -217,6 +217,58 @@ nonisolated enum FightCheck {
             return await group.reduce(into: SIMD4<Int>.zero) { $0 = $0 &+ $1 }
         }.parts
         return [Line(isGood: Double(under) < 0.01 * Double(seen) && Double(still) > 0.9 * Double(loose), text: String(format: "nobody stands in what lies on the floor: %.1f%% of the time, and things lie still for %.0f%% of it", 100 * Double(under) / Double(max(seen, 1)), 100 * Double(still) / Double(max(loose, 1))))]
+    }
+
+    /// Everybody stomps and chooses every one of their apps in turn.
+    private static func stomp(_ everyone: [FighterKit]) -> [Line] {
+        var right = 0, all = 0, slow = 0, high: Float = 0, hidden = 0, close: Float = .infinity, own: Float = .infinity, waits: [Int] = [], isHurtOut = true, isBack = true
+        for (n, kit) in everyone.enumerated() {
+            for number in 1...9 {
+                var match = Match([kit, everyone[(n + 1) % 6]], loadouts: [loadout(n), loadout(n + 2)]), since = 0, isPicked = false, last = match.events
+                match.stage(distance: 300)
+                for tick in 0..<400 {
+                    last = match.events
+                    let isChoosing = match.isChoosing(0)
+                    since = isChoosing ? since + 1 : since
+                    if since == 24, isChoosing, let ring = match.arena.rings.first {
+                        // The moment somebody looks at them.
+                        if match.pace < 0.08 { slow += 1 }
+                        let places = ring.slots.indices.compactMap { ring.place($0)?.place }
+                        hidden += ring.slots.count - places.count
+                        for a in places.indices { for b in places.indices where a < b { close = min(close, simd_distance(simd_float2(places[a].x, places[a].y), simd_float2(places[b].x, places[b].y))) } }
+                        for rod in match.hull(0).rods { for place in places { own = min(own, simd_distance(rod.nearest(to: place), place) - rod.radius) } }
+                    }
+                    match.tick([tick == 20 ? .app : since == 25 && isChoosing ? .pick(number) : [], []])
+                    if number == 1, CommandLine.arguments.contains("--why"), case .handling(.stomp, _, _) = match.fighters[0].state { let f = match.fighters[0]; print(String(format: "WHY  stomp %@ %d heel %.1f toe %.1f", kit.figure.id, tick - 20, f.outside(f.body.place(kit.rig.soles[2])).y, f.outside(f.body.place(kit.rig.soles[3])).y)) }
+                    if match.events.contains(where: { if case .stomp = $0.kind { true } else { false } }) {
+                        let one = match.fighters[0], foot = one.outside(one.body.place(one.kit.rig.soles[2])).y
+                        high = max(high, abs(foot))
+                        waits.append(tick - 20)
+                    }
+                    if !isPicked, let id = match.fighters[0].tool?.id, let thing = match.arena.things.first(where: { $0.id == id }) {
+                        isPicked = true
+                        if thing.kind == .tile(owner: 0, slot: number - 1) { right += 1 }
+                    }
+                }
+                _ = last
+                all += 1
+                if !match.arena.rings.isEmpty || match.pace < 1 { isBack = false }
+            }
+            // Hit in the middle of choosing: nothing is taken, and time goes on.
+            var match = Match([kit, everyone[(n + 1) % 6]], loadouts: [loadout(n), loadout(n + 2)])
+            match.stage(distance: 300)
+            for tick in 0..<300 {
+                match.tick([tick == 20 ? .app : [], []])
+                if match.isChoosing(0), match.pace < 0.08 { match.putDown(0, .back) }
+            }
+            if match.fighters[0].tool != nil || match.pace < 1 { isHurtOut = false }
+        }
+        return [
+            Line(isGood: right == all && isBack, text: "every number brings its own app into the hand: \(right) of \(all), and time goes on afterwards"),
+            Line(isGood: high < 4, text: String(format: "the floor shakes when the heel is down: %.1f cm above it at most, after %.2f to %.2f s", high, Double(waits.min() ?? 0) / 60, Double(waits.max() ?? 0) / 60)),
+            Line(isGood: slow == all && hidden == 0 && close > 15 && own > 8, text: String(format: "all apps can be seen while time is slow: %d of %d, %.0f cm apart at least, and %.0f cm from the own body", slow, all, close, own)),
+            Line(isGood: isHurtOut, text: "whoever is hit while choosing gets nothing"),
+        ]
     }
 
     /// Whether a human body could do it: every joint of every fighter in real rounds.
@@ -556,7 +608,7 @@ nonisolated enum FightCheck {
                     if match.phase == .waiting { match.begin() }
                     for i in 0..<2 {
                         left[i] -= 1
-                        if left[i] <= 0 { left[i] = dice.count(3, 20); held[i] = Buttons(rawValue: UInt8(dice.count(0, 255))) }
+                        if left[i] <= 0 { left[i] = dice.count(3, 20); held[i] = Buttons(rawValue: UInt16(dice.count(0, 255))).union(.pick(dice.count(0, 9))) }
                     }
                     match.tick(held)
                 }

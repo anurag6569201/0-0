@@ -317,7 +317,7 @@ final class FightGame {
     /// The ghost brings its own character and apps.
     func take(_ ghost: Ghost) {
         let figure = Figure.all.first { $0.id == ghost.figure && $0.isInstalled } ?? .ninja
-        setup.corners[1] = FightSetup.Corner(figure: figure.id, outfit: (figure.outfits.first { $0.id == ghost.outfit } ?? figure.outfits[0]).id, apps: ghost.apps.count == 5 ? ghost.apps : setup.corners[1].apps, power: ghost.power)
+        setup.corners[1] = FightSetup.Corner(figure: figure.id, outfit: (figure.outfits.first { $0.id == ghost.outfit } ?? figure.outfits[0]).id, apps: ghost.apps.count == AppIcons.count ? ghost.apps : setup.corners[1].apps, power: ghost.power)
     }
 
     // MARK: With a friend
@@ -449,7 +449,7 @@ final class FightGame {
     private func meet(_ hello: FightLink.Hello) {
         var hello = hello
         // Takes nothing for granted that comes over the line.
-        guard kits[hello.corner.figure] != nil, hello.corner.apps.count <= 5, (1...3).contains(hello.rules.wins), (300...4000).contains(hello.rules.width) else { lostFriend("Your friend’s choice could not be read."); return }
+        guard kits[hello.corner.figure] != nil, hello.corner.apps.count <= AppIcons.count, (1...3).contains(hello.rules.wins), (300...4000).contains(hello.rules.width) else { lostFriend("Your friend’s choice could not be read."); return }
         hello.rules.boss = nil
         hello.rules.isTraining = false
         friend = hello

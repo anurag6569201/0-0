@@ -2,9 +2,12 @@ import simd
 
 /// What a player asks for, as buttons that are held down.
 nonisolated struct Buttons: OptionSet, Codable, Hashable, Sendable {
-    let rawValue: UInt8
+    let rawValue: UInt16
     static let left = Buttons(rawValue: 1), right = Buttons(rawValue: 2), up = Buttons(rawValue: 4), down = Buttons(rawValue: 8)
     static let punch = Buttons(rawValue: 16), kick = Buttons(rawValue: 32), app = Buttons(rawValue: 64), power = Buttons(rawValue: 128)
+    /// A number from 1 to 9, for choosing an app.
+    static func pick(_ number: Int) -> Buttons { Buttons(rawValue: UInt16(min(max(number, 0), 9)) << 8) }
+    var number: Int? { let number = Int(rawValue >> 8) & 15; return (1...9).contains(number) ? number : nil }
 }
 
 /// A button together with where the player was pushing, as seen from the fighter.

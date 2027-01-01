@@ -8,6 +8,9 @@ import simd
 final class FightLighting {
     private static let angles = SCNVector3(-0.78, -0.3, 0)
     private static let height: CGFloat = 620
+    private static let walls = [1 << 6, 1 << 7]
+    /// Everything but the walls that only catch shadows.
+    static let bodies = ~(walls[0] | walls[1])
     private let key = SCNNode()
     private var strips: [(light: SCNNode, wall: SCNNode)] = []
     private let rim = SCNLight()
@@ -19,7 +22,7 @@ final class FightLighting {
         self.scene = scene
         scene.lightingEnvironment.contents = PetLighting.studio()
         scene.lightingEnvironment.intensity = 1.25
-        let walls = (0..<2).map { 1 << (6 + $0) }, bodies = ~(walls[0] | walls[1])
+        let walls = Self.walls, bodies = Self.bodies
 
         sun.type = .directional
         sun.categoryBitMask = bodies

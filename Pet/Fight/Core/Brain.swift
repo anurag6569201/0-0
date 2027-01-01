@@ -72,6 +72,11 @@ nonisolated struct Brain: Sendable {
         let me = match.fighters[i], other = match.fighters[1 - i], ahead: Buttons = me.facing > 0 ? .right : .left, back: Buttons = me.facing > 0 ? .left : .right
         look(at: other, distance: match.distance)
         guard match.phase == .fighting else { plan = []; return [] }
+        if match.isChoosing(i) {
+            // Looks at them for a moment, as anybody would.
+            plan = []
+            return dice.happens(0.04 + 0.012 * Float(skill.rawValue)) ? .pick(dice.count(1, max(me.waits.filter { $0 <= 0 }.count, 1))) : []
+        }
         if me.isDown || me.isReeling {
             // Gets up sooner or later.
             plan = []
@@ -217,7 +222,7 @@ nonisolated struct Brain: Sendable {
             return nil
         }
         if me.tool != nil { return distance > 210 && dice.happens(0.012) ? [(.app, 4), ([], 4)] : nil }
-        // A tile is taken out with some room, or while the other one is on the floor.
+        // The stomp takes a while, so it needs some room, or while the other one is on the floor.
         if me.nearby != nil || me.nextSlot != nil, distance > 175 || now.isDown, dice.happens(0.016 + 0.01 * Float(skill.rawValue)) { return [(.app, 3), ([], 4)] }
         return nil
     }

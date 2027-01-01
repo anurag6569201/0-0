@@ -18,6 +18,13 @@ final class ArenaView {
 
     private var things: [Int: SCNNode] = [:]
     private var falling: [Int: SCNNode] = [:]
+    private var thrown: [Int: [SCNNode?]] = [:]
+    /// The light an app throws on whoever is about to take it. Always there, because a new light would hold up the picture.
+    private let glow = SCNLight(), glowNode = SCNNode()
+    private var glowing = -1
+    /// How slow time is for choosing, from 0 to 1, and seconds as they pass for whoever is watching.
+    var focus: Float = 0
+    var seconds = 0.0
     private var pages: [Int: SCNNode] = [:]
     private var banners: [Int: SCNNode] = [:]
     private var zones: [Int: ZoneView] = [:]
@@ -41,6 +48,14 @@ final class ArenaView {
         (self.scene, self.scale, self.size, self.effects, self.figures, self.loadouts) = (scene, scale, size, effects, figures, loadouts)
         // Made before the fight, so that nothing holds it up later.
         for loadout in loadouts { for slot in loadout.slots { _ = tile(slot) } }
+        glow.type = .omni
+        glow.intensity = 1
+        glow.attenuationStartDistance = length(20)
+        glow.attenuationEndDistance = length(150)
+        glow.categoryBitMask = FightLighting.bodies
+        glowNode.light = glow
+        glowNode.position = SCNVector3(0, -length(300), 0)
+        scene.rootNode.addChildNode(glowNode)
     }
 
     /// Shows one of everything these two can bring along, too small to be seen. The graphics card prepares each kind of thing the
@@ -60,6 +75,7 @@ final class ArenaView {
         if powers.contains(.beachBall) { add(beachBall()) }
         for (power, kind) in [(AppPower.inbox, Arena.Zone.Kind.mail), (.sticky, .notes), (.trash, .trash)] where brought.contains(power) { shapes += ZoneView.shapes(kind, scale: CGFloat(scale), looks: looks) }
         shapes += models.values.compactMap { $0.copy() as? SCNGeometry }
+        for number in 1...9 { for isNext in [false, true] { shapes.append(badge(number, isNext)) } }
         for shape in shapes {
             let size = max(shape.boundingBox.max.x - shape.boundingBox.min.x, shape.boundingBox.max.y - shape.boundingBox.min.y, 1)
             func sample(_ shape: SCNGeometry) -> SCNNode {
@@ -93,6 +109,7 @@ final class ArenaView {
         clock += deltaTime
         self.shown = shown
         showThings(arena, before, share)
+        showRings(arena, before, share)
         showDrops(arena)
         showBoards(arena, before, share)
         showBanners(arena, before, share)
@@ -113,6 +130,7 @@ final class ArenaView {
     func showObjects(_ arena: Arena, before: Arena, share: Float, shown: SolidStage.Scene) {
         self.shown = shown
         showThings(arena, before, share)
+        showRings(arena, before, share)
         showBanners(arena, before, share)
         showDrops(arena)
         showBoards(arena, before, share)
@@ -125,7 +143,7 @@ final class ArenaView {
     /// An app's icon as a solid tile with rounded corners.
     private func tile(_ slot: AppSlot) -> SCNGeometry {
         if let known = models["tile \(slot.bundleID)"] { return known }
-        let side = length(30), path = NSBezierPath(roundedRect: CGRect(x: -side / 2, y: -side / 2, width: side, height: side), xRadius: side * 0.225, yRadius: side * 0.225)
+        let side = length(CGFloat(Arena.side)), path = NSBezierPath(roundedRect: CGRect(x: -side / 2, y: -side / 2, width: side, height: side), xRadius: side * 0.225, yRadius: side * 0.225)
         path.flatness = 0.2
         let shape = SCNShape(path: path, extrusionDepth: side * 0.15), picture = AppIcons.picture(of: slot)
         shape.chamferRadius = side * 0.018
@@ -174,6 +192,71 @@ final class ArenaView {
         }
     }
 
+    // MARK: Out of the Dock
+
+    private func showRings(_ arena: Arena, _ before: Arena, _ share: Float) {
+        for one in arena.rings {
+            let ring = before.rings.first { $0.id == one.id }.map { one.mixed(after: $0, share) } ?? one, slots = loadouts[one.by].slots
+            let nodes = thrown[one.id] ?? one.slots.map { slot in
+                guard slots.indices.contains(slot) else { return nil }
+                let node = SCNNode(), body = SCNNode(geometry: tile(slots[slot])), number = SCNNode()
+                body.castsShadow = true
+                number.castsShadow = false
+                // Never hidden by a head or a hand.
+                number.renderingOrder = 50
+                // On the lower corner, a little in front of the tile, and always upright.
+                number.position = SCNVector3(length(6.4), -length(6.4), length(5))
+                node.addChildNode(body)
+                node.addChildNode(number)
+                scene.rootNode.addChildNode(node)
+                return node
+            }
+            thrown[one.id] = nodes
+            for (n, node) in nodes.enumerated() {
+                guard let node, let (place, turn) = ring.place(n) else { node?.isHidden = true; continue }
+                let isNext = ring.isOpen && n == ring.cursor || n == ring.taken
+                node.isHidden = false
+                // The air moves them a little, each in its own time.
+                let sway = Float(seconds) * 1.7 + Float(n) * 2.1, much = ring.isChoosing ? focus : 0
+                node.position = at(place + simd_float3(0, 1.3 * sin(sway) * much, 0))
+                node.childNodes[0].simdOrientation = simd_quatf(angle: 0.13 * sin(sway * 0.8) * much, axis: .up) * simd_quatf(angle: 0.09 * cos(sway) * much, axis: simd_float3(1, 0, 0)) * turn
+                if isNext {
+                    glowNode.position = node.position
+                    if glowing != one.id * 16 + n { glowing = one.id * 16 + n; glow.color = Self.average(of: AppIcons.picture(of: slots[one.slots[n]])) }
+                    glow.intensity = CGFloat(1 + 1900 * focus)
+                }
+                node.childNodes[1].isHidden = !ring.isChoosing
+                if ring.isChoosing { node.childNodes[1].geometry = badge(n + 1, isNext) }
+            }
+        }
+        if arena.rings.isEmpty, glow.intensity > 1 { glow.intensity = 1 }
+        for (id, nodes) in thrown where !arena.rings.contains(where: { $0.id == id }) {
+            nodes.forEach { $0?.removeFromParentNode() }
+            thrown[id] = nil
+        }
+    }
+
+    /// The key that takes an app, as a small round sign.
+    private func badge(_ number: Int, _ isNext: Bool) -> SCNGeometry {
+        let name = "badge \(number) \(isNext)"
+        if let known = models[name] { return known }
+        let side: CGFloat = 96, plane = SCNPlane(width: length(7), height: length(7)), material = SCNMaterial()
+        material.diffuse.contents = NSImage(size: CGSize(width: side, height: side), flipped: false) { rect in
+            (isNext ? NSColor(srgbRed: 1, green: 0.8, blue: 0.36, alpha: 1) : NSColor(white: 0.08, alpha: 0.92)).setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 3, dy: 3)).fill()
+            let text = NSAttributedString(string: "\(number)", attributes: [.font: NSFont.systemFont(ofSize: 60, weight: .bold), .foregroundColor: isNext ? NSColor.black : NSColor.white]), size = text.size()
+            text.draw(at: CGPoint(x: (rect.width - size.width) / 2, y: (rect.height - size.height) / 2))
+            return true
+        }
+        material.lightingModel = .constant
+        material.blendMode = .alpha
+        material.readsFromDepthBuffer = false
+        material.writesToDepthBuffer = false
+        plane.materials = [material]
+        models[name] = plane
+        return plane
+    }
+
     private func shard(of slot: AppSlot) -> SCNMaterial? {
         looks.find("shard \(slot.bundleID)") { Glass.texture(KickArtwork.standardColors(AppIcons.picture(of: slot))).map { Glass.material($0, isPane: false) } }
     }
@@ -181,7 +264,7 @@ final class ArenaView {
     /// A tile comes apart into pieces that still show what it was.
     func shatter(_ thing: Thing) {
         guard case .tile(let owner, let index) = thing.kind, loadouts[owner].slots.indices.contains(index), let material = shard(of: loadouts[owner].slots[index]) else { return }
-        let side = length(30), whole = CGSize(width: side, height: side), middle = at(thing.place)
+        let side = length(CGFloat(Arena.side)), whole = CGSize(width: side, height: side), middle = at(thing.place)
         var dice = SystemRandomNumberGenerator()
         let (left, loose) = Fracture.shatter([Fracture.pane(size: whole)], by: Fracture.Impact(point: CGPoint(x: side * 0.1, y: side * 0.05), hole: side * 0.16, reach: side * 0.9), using: &dice)
         let gravity = CGFloat(981 * scale)

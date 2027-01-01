@@ -35,13 +35,15 @@ Both hands have a set of their own. Alone, both sets and any controller are your
 - **Duck** under high blows, and **step aside** from straight ones.
 - **Every direction has a punch and a kick of its own,** and so do a dash and a step aside.
 - **Strings:** after some blows, pressing punch or kick in time adds the next one. A blow that misses can be punished.
-- **App:** takes an app from the Dock, or picks up what lies there. With something in hand, tap to throw it, hold to
+- **App:** a **stomp**. The heel hits the floor, whoever stands close loses their balance, and the apps that are ready jump out of the Dock
+  and wind around you in a spiral. Time slows down while they are in the air: choose with **1 to 9**, or with left, right and punch. Kick takes
+  none. If something lies at your feet, the key picks that up instead. With something in hand, tap to throw it, hold to
   use its power, or hit with it.
 - **Power:** with a full bar, your Mac power. When the other one is nearly done, it becomes **Force Quit**.
 
 ## A match
 
-1. Each side has a character, an outfit, **five apps** from the Dock and one [Mac power](powers.md#mac-powers). Outfits
+1. Each side has a character, an outfit, **nine apps** from the Dock and one [Mac power](powers.md#mac-powers). Outfits
    from the wardrobe's own page can be worn too.
 2. **The reveal:** both line-ups are shown, and each side **takes one app away** from the other.
 3. One to three rounds to win, each ending in a knockout or when time is up.
@@ -59,6 +61,9 @@ Bans and apps can each be turned off.
   turn limit each other. The numbers come from measurements of people. Every recording, blend, guard and hit goes through it.
 - **Solid bodies.** Nothing goes through anybody: `SolidBodies` turns the joints until arms, legs, heads and held things are outside the
   real skin. It only changes the picture, never the fight, so both Macs still agree. A blow stops at the skin.
+- **Nothing hovers.** The apps of a stomp are thrown, and time slows down around the moment they are highest (`Ring`).
+- **Time slows for choosing.** Every sound goes dull, the head turns to the app, which throws its light on the body, and
+  the hand reaches for it. Only the reach is part of the fight. Everything else is for the eye, so two Macs still agree.
 - **Real gravity.** A fall takes as long as falling takes (`Fall`). Whoever is hit in the air flies on like a thrown stone.
 - **Recorded sound.** Every blow, block, step and fall is put together from real recordings, and a voice calls the rounds.
 - **Six styles.** Capoeira, street dance, boxing, shadow, empty hand, and a zombie that is hard to stop. Different,
@@ -75,13 +80,13 @@ the other types it in.
 
 - Only buttons travel. Both Macs work out the same fight, and compare it once a second.
 - The code is also the key, so nobody else on the network can join or listen.
-- Your friend sees your fighter, and your five apps. Nothing else leaves your Mac.
+- Your friend sees your fighter and your nine apps. Nothing else leaves your Mac.
 - Up to about a sixth of a second of delay the fight runs at full speed. Above that it slows down.
 
 ## Ghosts
 
 Your ghost learns from every fight you play alone: what you do at which distance, and how you answer. It is a few
-kilobytes: your fighter, your five apps and counts, and no recording. **Send Mine…** saves it as a file, and **Add…**
+kilobytes: your fighter, your nine apps and counts, and no recording. **Send Mine…** saves it as a file, and **Add…**
 takes in a friend's.
 
 ## Rules that keep it good

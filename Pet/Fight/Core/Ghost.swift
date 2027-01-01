@@ -99,13 +99,14 @@ nonisolated struct HabitWatcher: Sendable {
         } else { lastTimes[side] = -1 }
         if case .handling(let deed, _, false) = me.state, me.time < 1.5 / 60 {
             endWalk()
-            let act: Habits.Act = switch deed {
-            case .take, .pick: .app
+            let act: Habits.Act? = switch deed {
+            case .stomp, .pick: .app
+            case .take: nil
             case .toss: .toss
             case .cast: .cast
             case .invoke, .forceQuit: .power
             }
-            habits.note(act, scene, far)
+            if let act { habits.note(act, scene, far) }
         }
         if me.time < 1.5 / 60 {
             if case .dashing(let way) = me.state { endWalk(); habits.note(way > 0 ? .dashIn : .dashBack, scene, far) }
@@ -166,6 +167,7 @@ nonisolated struct GhostBrain: Sendable {
     mutating func buttons(for i: Int, in match: Match) -> Buttons {
         let me = match.fighters[i], other = match.fighters[1 - i], ahead: Buttons = me.facing > 0 ? .right : .left, back: Buttons = me.facing > 0 ? .left : .right
         guard match.phase == .fighting else { plan = []; return [] }
+        if match.isChoosing(i) { plan = []; return dice.happens(0.05) ? .pick(dice.count(1, 9)) : [] }
         if me.isDown { return dice.happens(0.03) ? .up : [] }
         if me.status.trapped > 0 { return dice.happens(0.12) ? .punch : [] }
         // A blow is coming: does what they would have done, as late as they would have.
@@ -196,6 +198,8 @@ nonisolated struct GhostBrain: Sendable {
             plan = [(ahead, dice.count(5, 12))]
             return []
         }
+        // A stomp takes a while. Nobody does that in front of a fist.
+        if [.app, .cast, .toss].contains(act), me.tool == nil, me.nearby == nil, match.distance < 185, !other.isDown { return [] }
         plan = moves(act, me, ahead, back)
         return []
     }

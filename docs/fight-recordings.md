@@ -52,6 +52,7 @@ The game also runs while some of these are missing. Something simpler stands in 
 | `knee.dae` | Muay Thai Illegal Knee |
 | `thrust-kick.dae` | Male Thrust Kick With The Rear Foot |
 | `zombie-kick.dae` | Zombie Thrust Kick With Rear Foot |
+| `stomp.dae` | Hard Floor Stomp |
 
 ## Being hit and getting up
 

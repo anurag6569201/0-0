@@ -104,6 +104,12 @@ final class FightPilot {
     private func hold(_ buttons: Buttons, set: Int = 0) {
         let map = FightKeyStore.maps[set]
         for one in map.all where buttons.contains(one.1) != held[set].contains(one.1) { key(map[keyPath: one.0], buttons.contains(one.1)) }
+        let number = buttons.number, last = held[set].number
+        if number != last {
+            let codes: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
+            if let last { key(codes[last - 1], false) }
+            if let number { key(codes[number - 1], true) }
+        }
         held[set] = buttons
     }
 
@@ -228,7 +234,7 @@ final class FightPilot {
         await getReady(hasReveal: true, picture: true)
         if let match = game.session?.state {
             let slots = match.fighters.map { $0.loadout.slots.count }
-            expect(slots == [4, 4], "each side has lost one app: \(slots)")
+            expect(slots == [8, 8], "each side has lost one app: \(slots)")
         }
         await wait("the bell") { if case .fighting = game.session?.state.phase { true } else { false } }
         let takes = (await isHit(game.overlay?.window, at: CGPoint(x: 0, y: 60)), await isHit(game.panel, at: CGPoint(x: 0, y: 60)))
@@ -351,6 +357,19 @@ final class FightPilot {
         await wait("fighting", upTo: 12) { game.step == .fighting }
         await wait("the bell") { if case .fighting = game.session?.state.phase { true } else { false } }
         expect(game.session?.display.seconds == nil, "no clock")
+        // A stomp, and the fourth app with the number key.
+        await rest(0.6)
+        await tap(15)
+        await wait("the apps are in the air", upTo: 3) { game.session?.state.isChoosing(0) ?? false }
+        await rest(0.9)
+        expect((game.session?.state.pace ?? 1) < 0.08, "time is slow")
+        await shoot("stomp")
+        let wanted = game.session?.state.arena.rings.first?.slots[3]
+        await tap(21)
+        await wait("one is in the hand", upTo: 2) { game.session?.state.fighters[0].tool != nil }
+        expect(game.session?.state.arena.things.contains { $0.holder == 0 && $0.kind == .tile(owner: 0, slot: wanted ?? -1) } ?? false, "it is the fourth one")
+        await rest(0.5)
+        expect((game.session?.state.pace ?? 0) > 0.95, "time goes on")
         await fight([Brain(.hard, seed: 5)], upTo: 9) { false }
         let health = game.session?.state.fighters.map { Int($0.health) } ?? []
         say("health after 9 s against somebody who stands there: \(health)")

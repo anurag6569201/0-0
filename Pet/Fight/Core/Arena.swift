@@ -54,6 +54,7 @@ nonisolated struct Arena: Sendable {
     }
 
     var things: [Thing] = []
+    var rings: [Ring] = []
     var drops: [Drop] = []
     var boards: [Board] = []
     var flyers: [Flyer] = []
@@ -69,8 +70,9 @@ nonisolated struct Arena: Sendable {
         return lastID
     }
 
-    /// A tile is as big as a large icon in the Dock.
-    static let tile = Thing.Shape.tile(side: 30)
+    /// A tile is as big as an icon in the Dock.
+    static let side: Float = 14
+    static let tile = Thing.Shape.tile(side: side)
 }
 
 /// Apps, powers, and everything that is thrown or falls.
@@ -92,6 +94,7 @@ nonisolated extension Match {
                 .min { abs($0.place.x - here) < abs($1.place.x - here) }?.id
             (fighters[i].status.isStuck, fighters[i].status.isWading, fighters[i].status.pull) = (false, false, 0)
         }
+        runRings(dt)
         moveThings(dt)
         moveDrops(dt)
         moveFlyers(dt)
@@ -107,6 +110,7 @@ nonisolated extension Match {
     private mutating func carryOut(_ deed: Fighter.Deed, by i: Int) {
         let o = 1 - i, hand = fighters[i].onScreen(fighters[i].outside(fighters[i].body.place(fighters[i].kit.rig.fists[1])))
         switch deed {
+        case .stomp: stomp(by: i)
         case .take(let slot):
             guard fighters[i].tool == nil, fighters[i].loadout.slots.indices.contains(slot) else { return }
             var thing = Thing(id: arena.newID(), kind: .tile(owner: i, slot: slot), shape: Arena.tile, place: hand, strength: 3)
@@ -281,7 +285,7 @@ nonisolated extension Match {
         let o = 1 - i, them = fighters[o], thing = arena.things[n], size = them.kit.rig.size
         guard them.canBeHit else { return }
         let spots: [(Bone, Recoil.Zone, Float)] = [(.head, .head, 15), (.spine2, .chest, 19), (.hips, .belly, 17)]
-        guard let hit = spots.first(where: { bone, _, radius in simd_distance(them.onScreen(them.outside(them.body.place(bone))), thing.place) < (radius + 13) * size }) else { return }
+        guard let hit = spots.first(where: { bone, _, radius in simd_distance(them.onScreen(them.outside(them.body.place(bone))), thing.place) < (radius + Arena.side * 0.6) * size }) else { return }
         let way = them.facing * simd_normalize(thing.velocity).x
         arena.things[n].thrower = nil
         arena.things[n].velocity = simd_float3(thing.velocity.x * -0.22, 150, 30)

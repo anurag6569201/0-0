@@ -50,7 +50,9 @@ nonisolated struct Fighter: Sendable {
 
     /// Something done by hand. The match sees to what it leads to.
     enum Deed: Equatable, Sendable {
-        /// Pulls the tile in this slot out of the Dock.
+        /// Slams a heel into the floor, so that the apps jump out of the Dock.
+        case stomp
+        /// Catches the tile of this slot out of the air.
         case take(slot: Int)
         /// Picks something up from the floor.
         case pick(thing: Int)
@@ -357,8 +359,19 @@ nonisolated struct Fighter: Sendable {
         } else {
             appHeld = nil
             guard pressed.contains(.app), canAct else { return }
-            if let nearby { start(.pick(thing: nearby)) } else if status.muted <= 0, let slot = nextSlot { start(.take(slot: slot)) }
+            if let nearby { start(.pick(thing: nearby)) } else if status.muted <= 0, nextSlot != nil { start(.stomp) }
         }
+    }
+
+    /// Reaches for a tile in the air, as soon as the hands are free.
+    mutating func reachFor(_ slot: Int) -> Bool {
+        switch state {
+        case .ready, .guarding, .handling(.stomp, _, hasDone: true): break
+        default: return false
+        }
+        guard tool == nil, status.trapped <= 0, status.frozen <= 0 else { return false }
+        start(.take(slot: slot))
+        return true
     }
 
     /// The first app that is ready.
@@ -370,9 +383,10 @@ nonisolated struct Fighter: Sendable {
         appHeld = nil
         pending = nil
         let gesture: Gesture = switch deed {
-        case .take, .pick: .lift
+        case .take: .snatch
+        case .pick: .lift
         case .toss: .toss
-        case .cast, .invoke, .forceQuit: .call
+        case .stomp, .cast, .invoke, .forceQuit: .call
         }
         enter(.handling(deed, gesture, hasDone: false), takes: 0.12)
     }
@@ -622,7 +636,7 @@ nonisolated struct Fighter: Sendable {
             if t >= 1 { enter(.ready, takes: 0.16) }
         case .handling(let deed, let gesture, let hasDone):
             let share = time / handlingTime(deed)
-            if !hasDone, share >= part(for: deed)?.moment ?? gesture.moment / gesture.length {
+            if !hasDone, share >= (deed == .stomp && part(for: deed) != nil ? Self.stompLands : part(for: deed)?.moment ?? gesture.moment / gesture.length) {
                 deeds.append(deed)
                 state = .handling(deed, gesture, hasDone: true)
             }
@@ -713,7 +727,8 @@ nonisolated struct Fighter: Sendable {
     /// The recorded way of doing something by hand.
     private func part(for deed: Deed) -> FighterKit.Part? {
         switch deed {
-        case .take, .pick: kit.parts[.take]
+        case .stomp: kit.parts[.stomp]
+        case .pick: kit.parts[.take]
         case .toss: kit.parts[.toss]
         default: nil
         }
@@ -721,7 +736,8 @@ nonisolated struct Fighter: Sendable {
 
     private func handlingTime(_ deed: Deed) -> Float {
         switch deed {
-        case .take: 0.62
+        case .stomp: 1.12 / style.quickness
+        case .take: 0.42
         case .pick: 0.58
         case .toss: 0.56
         case .cast: 0.62
@@ -794,7 +810,13 @@ nonisolated struct Fighter: Sendable {
             return Playing(recording: part.recording, time: part.from + (part.to - part.from) * min(max(time / Self.dashLength, 0), 1), spread: simd_float2(0.3, way > 0 ? 0.9 : 1.15))
         case .handling(let deed, _, _):
             guard let part = part(for: deed) else { return nil }
-            return Playing(recording: part.recording, time: part.from + (part.to - part.from) * min(max(time / handlingTime(deed), 0), 1), spread: simd_float2(0.3, 0.4))
+            var share = min(max(time / handlingTime(deed), 0), 1)
+            if deed == .stomp {
+                // The foot stays where it has hit for a moment, with the whole weight on it.
+                share = share < Self.stompLands ? part.moment * share / Self.stompLands : share < Self.stompLifts ? part.moment + 0.05 * (share - Self.stompLands) / (Self.stompLifts - Self.stompLands)
+                    : part.moment + 0.05 + (0.95 - part.moment) * (share - Self.stompLifts) / (1 - Self.stompLifts)
+            }
+            return Playing(recording: part.recording, time: part.from + (part.to - part.from) * share, spread: deed == .stomp ? simd_float2(1, 1) : simd_float2(0.3, 0.4))
         case .reeling(let until, let hurt):
             guard let part = kit.part(for: hurt) else { return nil }
             // At its own pace as long as there is time for that. The rest of it is left out.
@@ -814,6 +836,14 @@ nonisolated struct Fighter: Sendable {
         }
     }
     private static let asideLength: Float = 0.32
+    /// When the heel of a stomp hits the floor, and when it leaves it again, as shares of the whole.
+    private static let stompLands: Float = 0.43, stompLifts: Float = 0.64
+    /// How much of the way the stomping foot is held on the floor. The legs in the recording are not everybody's.
+    private var stomping: Float {
+        guard case .handling(.stomp, _, _) = state, kit.parts[.stomp] != nil else { return 0 }
+        let share = time / handlingTime(.stomp)
+        return Ease.ramp(share, Self.stompLands - 0.06, Self.stompLands) * (1 - Ease.ramp(share, Self.stompLifts, Self.stompLifts + 0.07))
+    }
     private static let spin: Float = 2.35
     private static let dashLength: Float = 0.33
 
@@ -949,8 +979,15 @@ nonisolated struct Fighter: Sendable {
             } else {
                 footing.stand(home, hips: hips, velocity: moved, size: rig.size, deltaTime: dt)
             }
-        } else if let contacts {
-            footing.follow(goals(of: body), hips: hips, contacts: contacts, size: rig.size, deltaTime: dt)
+        } else if var contacts {
+            var wanted = goals(of: body)
+            let held = stomping
+            if held > 0 {
+                wanted.right.ball.y *= 1 - held
+                wanted.right.heel *= 1 - held
+                contacts.right = held > 0.95
+            }
+            footing.follow(wanted, hips: hips, contacts: contacts, size: rig.size, deltaTime: dt)
         }
         plant(deltaTime: dt, contacts: contacts ?? (true, true))
     }

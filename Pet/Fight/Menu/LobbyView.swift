@@ -94,7 +94,7 @@ struct LobbyView: View {
     }
 }
 
-/// One side: the character, the clothes, five apps and a power.
+/// One side: the character, the clothes, the apps and a power.
 private struct CornerPanel: View {
     @Bindable var game: FightGame
     let side: Int
@@ -166,10 +166,10 @@ private struct CornerPanel: View {
 
     private var appRow: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Five apps from your Dock").font(.system(size: 13)).foregroundStyle(.white.opacity(0.7))
-            HStack(spacing: 8) {
+            Text("Apps from your Dock. Stomp, then choose with 1 to 9").font(.system(size: 13)).foregroundStyle(.white.opacity(0.7))
+            HStack(spacing: 5) {
                 ForEach(Array(corner.apps.enumerated()), id: \.offset) { index, slot in
-                    Button { picking = index } label: { AppTile(slot: slot, size: 45) }.buttonStyle(.plain).help("\(slot.name): \(slot.power.name). \(slot.power.summary)")
+                    Button { picking = index } label: { AppTile(slot: slot, size: 31) }.buttonStyle(.plain).help("\(slot.name): \(slot.power.name). \(slot.power.summary)")
                         .popover(isPresented: Binding(get: { picking == index }, set: { if !$0 { picking = nil } }), arrowEdge: side == 0 ? .trailing : .leading) { picker(index) }
                 }
             }
@@ -291,7 +291,7 @@ private struct GhostPanel: View {
                 Button("Add…") { game.problem = store.take() }.buttonStyle(FightButton())
                 Button("Send Mine…") { store.export() }.buttonStyle(FightButton()).disabled(!store.mine.habits.isReady)
             }
-            Text("A ghost is a small file: the fighter, the five apps, and counts of what somebody tends to do. It holds no recording.").font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.6)).fixedSize(horizontal: false, vertical: true)
+            Text("A ghost is a small file: the fighter, the apps, and counts of what somebody tends to do. It holds no recording.").font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.6)).fixedSize(horizontal: false, vertical: true)
         }
         .padding(15).frame(width: 292, alignment: .leading).fightPanel()
         .onAppear { if let ghost = game.ghost { game.take(ghost) } }
@@ -344,7 +344,7 @@ private struct FriendPanel: View {
             case .connected:
                 HStack(spacing: 9) { ProgressView().controlSize(.small); Text("Your friend is here").font(.system(size: 13)) }
             }
-            Text("Both need the same version of Pet, and the same network or Wi-Fi turned on. Your friend sees your fighter, your five apps and what you draw. Nothing else leaves this Mac.").font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.6)).fixedSize(horizontal: false, vertical: true)
+            Text("Both need the same version of Pet, and the same network or Wi-Fi turned on. Your friend sees your fighter, and your apps. Nothing else leaves this Mac.").font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.6)).fixedSize(horizontal: false, vertical: true)
         }
         .padding(15).frame(width: 292, alignment: .leading).fightPanel()
     }

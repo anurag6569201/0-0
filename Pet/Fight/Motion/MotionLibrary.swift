@@ -180,6 +180,7 @@ nonisolated struct MotionLibrary: Sendable {
         case knee = "fight/knee.dae"
         case thrustKick = "fight/thrust-kick.dae"
         case zombieKick = "fight/zombie-kick.dae"
+        case stomp = "fight/stomp.dae"
         // Behind the arms.
         case blockHigh = "fight/block-high.dae"
         case blockLow = "fight/block-low.dae"

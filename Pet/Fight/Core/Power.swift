@@ -106,7 +106,7 @@ nonisolated enum AppPower: String, CaseIterable, Codable, Identifiable, Sendable
     }
 }
 
-/// One of the five apps a fighter brings along.
+/// One of the apps a fighter brings along.
 nonisolated struct AppSlot: Codable, Hashable, Sendable {
     var bundleID: String
     var name: String

@@ -165,7 +165,7 @@ nonisolated final class FightLink: @unchecked Sendable {
     func say(_ word: Word) { if let data = try? JSONEncoder().encode(word) { send(1, data) } }
 
     func send(_ tick: Int, _ buttons: Buttons, lead: Int, game: Int) {
-        send(0, withUnsafeBytes(of: UInt32(truncatingIfNeeded: tick).bigEndian) { Data($0) } + [buttons.rawValue, UInt8(clamping: lead), UInt8(truncatingIfNeeded: game)])
+        send(0, withUnsafeBytes(of: UInt32(truncatingIfNeeded: tick).bigEndian) { Data($0) } + [UInt8(buttons.rawValue >> 8), UInt8(buttons.rawValue & 255), UInt8(clamping: lead), UInt8(truncatingIfNeeded: game)])
     }
 
     /// The buttons that have come for this match since the last time.
@@ -192,9 +192,9 @@ nonisolated final class FightLink: @unchecked Sendable {
             guard buffer.count >= 3 + length else { return }
             let body = Data(buffer.dropFirst(3).prefix(length))
             buffer = Data(buffer.dropFirst(3 + length))
-            if bytes[2] == 0, body.count == 7 {
-                let tick = body.prefix(4).reduce(0) { $0 << 8 | Int($1) }, buttons = Buttons(rawValue: body[body.startIndex + 4])
-                lock.withLock { if inbox.count < 2000 { inbox.append((body[body.startIndex + 6], tick, buttons, Int(body[body.startIndex + 5]))) } }
+            if bytes[2] == 0, body.count == 8 {
+                let tick = body.prefix(4).reduce(0) { $0 << 8 | Int($1) }, buttons = Buttons(rawValue: UInt16(body[body.startIndex + 4]) << 8 | UInt16(body[body.startIndex + 5]))
+                lock.withLock { if inbox.count < 2000 { inbox.append((body[body.startIndex + 7], tick, buttons, Int(body[body.startIndex + 6]))) } }
             } else if bytes[2] == 1, let word = try? JSONDecoder().decode(Word.self, from: body) {
                 DispatchQueue.main.async { [weak self] in self?.onWord?(word) }
             }

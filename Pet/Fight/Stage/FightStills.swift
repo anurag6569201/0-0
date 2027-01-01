@@ -95,6 +95,10 @@ final class FightStills {
             if tick == 4 { match.order(0, .take(slot: 0)) }
             if tick == 46 { match.order(0, .toss) }
         }))
+        trials.append(Trial(name: "stomp", frames: [6, 16, 26, 32, 40, 52, 62, 70, 90, 110, 130, 150, 158, 166, 176, 200], act: { tick, match in
+            if tick == 4 { match.order(0, .stomp) }
+            if tick == 150 { match.chosenWith[0] = []; match.arena.rings.indices.forEach { match.arena.rings[$0].cursor = 6; match.arena.rings[$0].waited = 99 } }
+        }, far: 260))
         for trial in trials where only.isEmpty || only.contains(trial.name) {
             let slots = [AppSlot(bundleID: "com.apple.\(trial.power.rawValue)", name: trial.power.name, power: trial.power), AppSlot(bundleID: "com.apple.iCal", name: "Calendar", power: .meeting)]
             guard let session = FightSession(FightSession.Setup(

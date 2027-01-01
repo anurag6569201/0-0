@@ -97,6 +97,18 @@ final class FightScene {
     /// From centimetres on stage to points in the scene. The origin is in the middle of the lower edge.
     func point(_ place: simd_float3) -> CGPoint { CGPoint(x: CGFloat(place.x * scale), y: CGFloat(place.y * scale)) }
 
+    /// The ground has been hit. Everything trembles for a moment, by a few points and never to the side.
+    func quake() { if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { tremor = 0 } }
+    private var tremor: Double?
+
+    /// `deltaTime` is as time passes for whoever is watching.
+    func tremble(_ deltaTime: Double) {
+        guard let time = tremor else { return }
+        let now = time + deltaTime
+        tremor = now < 0.45 ? now : nil
+        camera.position.y = size.height / 2 - Self.floor + (tremor == nil ? 0 : 7 * CGFloat(sin(now * 72) * exp(-now * 11)))
+    }
+
     /// Shows two fighters, and tells how it showed them. `things` are the ones they hold.
     @discardableResult
     func show(_ pictures: [FighterPicture], holding things: [Thing] = [], deltaTime: Float? = nil) -> SolidStage.Scene {

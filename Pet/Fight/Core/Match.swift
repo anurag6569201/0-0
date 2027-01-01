@@ -13,6 +13,8 @@ nonisolated struct FightEvent: Sendable {
         case knockout
         /// A hand closes round something, and lets go of it.
         case takes(thing: Int)
+        /// A heel against the floor, with everything behind it.
+        case stomp
         case throwsThing(thing: Int)
         /// Something hard against the floor or against a body.
         case knock(speed: Float)
@@ -72,6 +74,9 @@ nonisolated struct Match: Sendable {
     let rules: Rules
     var fighters: [Fighter]
     var arena = Arena()
+    /// What each side held down when they last chose an app, and what of it does not count as a blow yet.
+    var chosenWith: [Buttons] = [[], []]
+    var muffled: [Buttons] = [[], []]
     private(set) var phase = Phase.ready
     /// Seconds in this phase, as they pass for whoever is watching.
     private(set) var clock: Float = 0
@@ -151,7 +156,9 @@ nonisolated struct Match: Sendable {
     mutating func tick(_ buttons: [Buttons]) {
         if ticks > 0 { events.removeAll(keepingCapacity: true) }
         ticks += 1
-        if let now = slow {
+        if arena.rings.contains(where: \.isChoosing) {
+            pace += (Ring.pace - pace) * 0.4
+        } else if let now = slow {
             pace += (now.pace - pace) * 0.6
             slow = now.left > Self.step ? (now.pace, now.left - Self.step) : nil
         } else {
@@ -163,7 +170,8 @@ nonisolated struct Match: Sendable {
         advancePhase(dt)
 
         let isFighting = phase == .fighting
-        for i in 0..<2 { fighters[i].listen(isFighting ? buttons[i] : [], deltaTime: Self.step) }
+        let buttons = choose(isFighting ? buttons : [[], []])
+        for i in 0..<2 { fighters[i].listen(buttons[i], deltaTime: Self.step) }
         let ways = [away(from: 0), away(from: 1)], threats = [isThreatened(0), isThreatened(1)]
         for i in 0..<2 { aim(i) }
         for i in 0..<2 {
@@ -184,6 +192,7 @@ nonisolated struct Match: Sendable {
             if let impact = fighters[i].ragdoll?.impact { note(.bodyFall(speed: impact.speed), at: impact.place, by: i) }
         }
         sortLegs(dt)
+        reachOut()
         // Everything in three steps for both at once. So each one acts on the other as they both were, and nobody is first.
         let intents = [intent(0), intent(1)]
         for i in 0..<2 { if let intent = intents[i] { correct(i, by: intent.wish, limb: intent.blow.limb, deltaTime: dt) } }
@@ -615,6 +624,7 @@ nonisolated struct Match: Sendable {
                 for n in fighters[i].waits.indices { fighters[i].waits[n] = 0 }
             }
             arena.zones = []
+            arena.rings = []
             arena.night = nil
             change(to: .ready)
             say(.round(round))

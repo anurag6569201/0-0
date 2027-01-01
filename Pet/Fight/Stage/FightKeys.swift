@@ -53,19 +53,25 @@ nonisolated final class FightInput: @unchecked Sendable {
     private let lock = NSLock()
     private var keys: [Buttons] = [[], []]
     private var pads: [Buttons] = [[], []]
+    /// The number that is held down. It counts for whoever is choosing an app at that moment.
+    private var number = 0
 
     /// With one player, both sets of keys and every controller belong to them.
     func buttons(for player: Int, isAlone: Bool) -> Buttons {
-        lock.withLock { isAlone ? keys[0].union(keys[1]).union(pads[0]).union(pads[1]) : keys[player].union(pads[player]) }
+        lock.withLock { (isAlone ? keys[0].union(keys[1]).union(pads[0]).union(pads[1]) : keys[player].union(pads[player])).union(.pick(number)) }
     }
 
     func set(_ button: Buttons, _ isDown: Bool, set index: Int) {
         lock.withLock { if isDown { keys[index].insert(button) } else { keys[index].remove(button) } }
     }
 
+    func setNumber(_ number: Int, _ isDown: Bool) {
+        lock.withLock { if isDown { self.number = number } else if self.number == number { self.number = 0 } }
+    }
+
     func setPad(_ buttons: Buttons, player: Int) { lock.withLock { pads[player] = buttons } }
 
-    func releaseAll() { lock.withLock { keys = [[], []]; pads = [[], []] } }
+    func releaseAll() { lock.withLock { keys = [[], []]; pads = [[], []]; number = 0 } }
 }
 
 /// Listens to keys and controllers while a fight is on, and to nothing at any other time.
@@ -100,6 +106,9 @@ final class FightControls {
         input.releaseAll()
     }
 
+    /// The row above the letters, and the keypad.
+    private static let numbers: [UInt16: Int] = [18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9, 83: 1, 84: 2, 85: 3, 86: 4, 87: 5, 88: 6, 89: 7, 91: 8, 92: 9]
+
     private func handle(_ event: NSEvent) -> Bool {
         // Shortcuts such as Command-Q go on working.
         guard event.modifierFlags.isDisjoint(with: [.command, .control]), !isAsking else { return false }
@@ -115,6 +124,10 @@ final class FightControls {
             guard let button = map.button(for: event.keyCode) else { continue }
             if !event.isARepeat { input.set(button, event.type == .keyDown, set: index) }
             isKnown = true
+        }
+        if !isKnown, let number = Self.numbers[event.keyCode] {
+            if !event.isARepeat { input.setNumber(number, event.type == .keyDown) }
+            return true
         }
         // Any other key would only make the system beep.
         return isKnown || event.type == .keyDown

@@ -21,6 +21,8 @@ nonisolated struct MotionSet: Sendable {
         case rise(isOnBack: Bool)
         /// Down to the floor for something, and throwing it.
         case take, toss
+        /// A heel into the floor.
+        case stomp
     }
     /// Ways of going down: flat on the back, sent flying, with the feet swept away, turning and on to the face, or folding up.
     enum Drop: CaseIterable, Sendable { case back, flying, swept, face, seat }
@@ -77,6 +79,7 @@ nonisolated struct MotionSet: Sendable {
         .drop(.swept): Passage(name: .sweepFall, from: 0.74, to: 1.9, moment: 1.36), .drop(.face): Passage(name: .knockoutFront, from: 1.16, to: 3.9, moment: 2.92),
         .drop(.seat): Passage(name: .punchDown, from: 0.04, to: 1.55, moment: 0.98),
         .rise(isOnBack: true): Passage(name: .getUpFromBack, from: 3.25, to: 5.7), .rise(isOnBack: false): Passage(name: .getUpFromFront, from: 2.6, to: 5.75),
+        .stomp: Passage(name: .stomp, from: 0.03, to: 0.9, moment: 0.455),
         .take: Passage(name: .pickUp, from: 0.42, to: 1.6, moment: 1.02), .toss: Passage(name: .throwObject, from: 0.42, to: 1.3, moment: 0.86),
         .guarded(.medium): Passage(name: .blockLow, from: 0.2, to: 1.1), .guarded(.heavy): Passage(name: .blockHigh, from: 0.16, to: 1.2),
         // A punch with the left hand comes from the right, for whoever it hits.

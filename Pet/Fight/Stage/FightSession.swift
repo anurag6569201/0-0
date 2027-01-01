@@ -65,6 +65,11 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
     private var now: [FighterPicture]
     private var arenaBefore: Arena
     private var night: CGFloat = 0
+    private var focus: CGFloat = 0
+    private var isFocused = false
+    private var gazes = [HeadTurn(), HeadTurn()]
+    /// The same for when somebody chooses an app.
+    var onFocus: ((Double) -> Void)?
     /// Called when the light changes, with how dark it is from 0 to 1.
     var onNight: ((Double) -> Void)?
     private var lastTime: TimeInterval = 0
@@ -157,9 +162,17 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
         let share = Float(owed / step)
         let flow = CGFloat(passed) * CGFloat(match.pace)
         let part = share < 0.01 ? 1 : share
-        let shown = stage.show(share < 0.01 ? now : zip(before, now).map { $0.mixed(with: $1, share) }, holding: SolidStage.held(match.arena, before: arenaBefore, share: part), deltaTime: Float(flow))
+        showFocus(CGFloat(passed))
+        stage.arena.seconds += passed
+        var pictures = share < 0.01 ? now : zip(before, now).map { $0.mixed(with: $1, share) }
+        for i in pictures.indices {
+            let ring = match.arena.rings.last { $0.by == i && ($0.isChoosing || $0.taken != nil && $0.flying ?? 0 < Ring.reach) }
+            gazes[i].apply(to: &pictures[i], rig: match.fighters[i].kit.rig, anatomy: match.fighters[i].kit.library.anatomy, spot: ring.flatMap { $0.place($0.taken ?? $0.cursor)?.place }, deltaTime: Float(passed))
+        }
+        let shown = stage.show(pictures, holding: SolidStage.held(match.arena, before: arenaBefore, share: part), deltaTime: Float(flow))
         stage.arena.show(match.arena, before: arenaBefore, share: part, fighters: match.fighters, shown: shown, deltaTime: flow)
         stage.effects.update(deltaTime: flow)
+        stage.tremble(passed)
         stage.spray.update(deltaTime: Float(flow))
         showNight(CGFloat(passed))
         sinceDisplay += passed
@@ -224,7 +237,13 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
     private func remember(_ events: [FightEvent]) {
         defer { cues.removeAll(keepingCapacity: true); bursts.removeAll(keepingCapacity: true) }
         let frame = FightMemory.Frame(fighters: now, arena: match.arena, pace: match.pace, sounds: cues, bursts: bursts)
-        let isDecided = events.contains { if case .knockout = $0.kind { true } else { false } }
+        let isDecided = events.contains { event in
+            // By a knockout, or because the time was up.
+            switch event.kind {
+            case .knockout, .call(.timeUp): true
+            default: false
+            }
+        }
         if isDecided, match.wins.contains(where: { $0 >= match.rules.wins }) {
             memory.knockout = memory.frames.count
             memory.winner = match.wins[0] >= match.rules.wins ? 0 : 1
@@ -249,6 +268,21 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
         stage.lighting.darken(night)
         let dark = Double(night)
         DispatchQueue.main.async { [weak self] in self?.onNight?(dark) }
+    }
+
+    /// Takes the light off the desktop while somebody chooses, so that the apps stand out.
+    private func showFocus(_ passed: CGFloat) {
+        let wish: CGFloat = match.arena.rings.contains(where: \.isChoosing) ? 1 : 0
+        if wish > 0, !isFocused { play(.boom, volume: 0.4) }
+        if wish == 0, isFocused { play(.hardSwing, volume: 0.7) }
+        isFocused = wish > 0
+        guard wish != focus else { return }
+        focus += (wish - focus) * (1 - exp(-passed / 0.09))
+        if abs(wish - focus) < 0.01 { focus = wish }
+        stage.arena.focus = Float(focus)
+        FightSounds.shared.muffle(Float(focus))
+        let much = Double(focus)
+        DispatchQueue.main.async { [weak self] in self?.onFocus?(much) }
     }
 
     /// What the matter is with a fighter, in words.
@@ -325,6 +359,12 @@ final class FightSession: NSObject, SCNSceneRendererDelegate {
             note("Cornered", 1 - event.who)
         case .knockout: play(.boom, volume: 0.8, at: side)
         case .takes: play(.wood, volume: 0.5, at: side)
+        case .stomp:
+            // The heel, the weight behind it, and the floor underneath.
+            play(.step, volume: 1, at: side)
+            play(.bodyFall, volume: 1, at: side)
+            play(.boom, volume: 1, at: side)
+            stage.quake()
         case .throwsThing: play(.hardSwing, volume: 0.9, at: side)
         case .knock(let speed): play(.wood, volume: min(speed / 420, 1), at: side)
         case .cracks: play(.glass, volume: 0.22, at: side)

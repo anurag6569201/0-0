@@ -23,14 +23,17 @@ enum AppIcons {
         return found
     }
 
-    /// Five apps that do five different things, as far as there are enough.
+    /// As many as there are number keys to choose them with.
+    static let count = 9
+
+    /// Apps that do different things, as far as there are enough, in the order they have in the Dock.
     static func suggestion(from apps: [AppSlot], shuffled: Bool = false) -> [AppSlot] {
         var left = shuffled ? apps.shuffled() : apps, chosen: [AppSlot] = []
-        while chosen.count < 5, !left.isEmpty {
+        while chosen.count < count, !left.isEmpty {
             let next = left.firstIndex { app in app.power != .heavy && !chosen.contains { $0.power == app.power } } ?? left.startIndex
             chosen.append(left.remove(at: next))
         }
-        return chosen
+        return shuffled ? chosen : chosen.sorted { (apps.firstIndex(of: $0) ?? 0) < (apps.firstIndex(of: $1) ?? 0) }
     }
 
     private static var known: [String: CGImage] = [:]

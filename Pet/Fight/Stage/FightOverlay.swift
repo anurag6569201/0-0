@@ -43,6 +43,7 @@ final class FightOverlay {
     private let top: CGFloat
     private var dimming = 0.0
     private var night = 0.0
+    private var focus = 0.0
 
     init(on screen: NSScreen) {
         window = FightWindow(covering: screen, above: 1)
@@ -83,6 +84,7 @@ final class FightOverlay {
         view.delegate = nil
         session.enter()
         session.onNight = { [weak self] dark in self?.night = dark; self?.shade() }
+        session.onFocus = { [weak self] much in self?.focus = much; self?.shade() }
         view.scene = session.stage.scene
         view.pointOfView = session.stage.camera
         view.delegate = session
@@ -108,7 +110,7 @@ final class FightOverlay {
     private func shade() {
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.25)
-        dim.layer?.backgroundColor = NSColor.black.withAlphaComponent(dimming + (0.86 - dimming) * night).cgColor
+        dim.layer?.backgroundColor = NSColor.black.withAlphaComponent(max(dimming + (0.86 - dimming) * night, dimming + (0.56 - dimming) * focus)).cgColor
         CATransaction.commit()
     }
 

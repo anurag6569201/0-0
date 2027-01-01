@@ -88,7 +88,7 @@ struct FightSetup: Codable, Equatable {
         func corner(_ index: Int) -> Corner {
             let pet = Wardrobe.shared, figure = index == 0 ? pet.figure : figures.first { $0.id == (pet.figure == .ninja ? "jackie" : "ninja") } ?? .jackie
             var corner = Corner(
-                figure: figure.id, outfit: figure.outfits[0].id, apps: AppIcons.suggestion(from: index == 0 ? apps : Array(apps.dropFirst(5) + apps.prefix(5))), power: index == 0 ? .undo : .windowDrop
+                figure: figure.id, outfit: figure.outfits[0].id, apps: AppIcons.suggestion(from: index == 0 ? apps : Array(apps.dropFirst(AppIcons.count) + apps.prefix(AppIcons.count))), power: index == 0 ? .undo : .windowDrop
             )
             if index == 0 { corner.wear(pet.current.id) }
             return corner
@@ -99,7 +99,7 @@ struct FightSetup: Codable, Equatable {
         for i in 0..<2 {
             if !figures.contains(where: { $0.id == setup.corners[i].figure }) { setup.corners[i] = corner(i) }
             // Fills up what has been removed from this Mac since.
-            if setup.corners[i].apps.count != 5 { setup.corners[i].apps = AppIcons.suggestion(from: apps) }
+            if setup.corners[i].apps.count != AppIcons.count { setup.corners[i].apps = AppIcons.suggestion(from: apps) }
             // It may have been changed in the wardrobe.
             setup.corners[i].wear(setup.corners[i].outfit)
         }

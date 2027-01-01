@@ -39,19 +39,19 @@ struct RevealView: View {
 
     private func line(_ side: Int) -> some View {
         let corner = game.corners[side], canBan = turn == 1 - side && game.setup.mode != .watch
-        return VStack(alignment: side == 0 ? .leading : .trailing, spacing: 9) {
+        return VStack(alignment: side == 0 ? .leading : .trailing, spacing: 5) {
             Text(corner.chosenFigure.name).font(FightLook.title(24)).foregroundStyle(FightLook.sides[side])
             ForEach(Array(corner.apps.enumerated()), id: \.offset) { index, slot in
                 let isGone = bans[side] == index || isOnline && side == game.side && game.friendBan == .some(.some(index)) && hasChosen
                 Button { ban(index, of: side) } label: {
                     HStack(spacing: 12) {
                         if side == 1 { words(slot, side) }
-                        AppTile(slot: slot, size: 42).saturation(isGone ? 0 : 1)
+                        AppTile(slot: slot, size: 36).saturation(isGone ? 0 : 1)
                             .overlay { if isGone { Image(systemName: "xmark").font(.system(size: 24, weight: .heavy)).foregroundStyle(.white).shadow(radius: 3) } }
                         if side == 0 { words(slot, side) }
                     }
                     .opacity(isGone ? 0.42 : 1)
-                    .padding(6).background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(.white.opacity(canBan ? 0.07 : 0))).contentShape(Rectangle())
+                    .padding(4).background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(.white.opacity(canBan ? 0.07 : 0))).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).disabled(!canBan)
                 .offset(x: isOut ? 0 : (side == 0 ? -60 : 60)).opacity(isOut ? 1 : 0)

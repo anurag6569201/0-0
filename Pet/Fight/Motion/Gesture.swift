@@ -312,6 +312,19 @@ nonisolated extension Gesture {
         return g
     }()
 
+    /// Up and out with one hand, round a tile in the air, and in with it. The weight of it pulls the arm down.
+    static let snatch: Gesture = {
+        var g = Gesture(length: 0.42, moment: 0.14)
+        g.hips = Track([(0, v(0, 0, 0)), (0.12, v(0, 3, 3)), (0.26, v(0, -5, 0)), (0.42, v(0, 0, 0))])
+        g.chest = Track([(0, v(0, 0, 0)), (0.12, v(0.38, -0.1, 0)), (0.26, v(0.08, 0.08, 0)), (0.42, v(0, 0, 0))])
+        g.head = Track([(0, v(0, 0, 0)), (0.1, v(0.05, -0.2, 0)), (0.3, v(0, 0, 0))])
+        g.right = Track([(0, v(-10, 0, 26)), (0.13, v(-9, 20, 50)), (0.17, v(-9, 20, 50)), (0.3, v(-13, -14, 30)), (0.42, v(-13, -10, 27))])
+        g.rightShare = Track([(0, 0), (0.1, 1), (0.34, 1), (0.42, 0)])
+        g.rightTurn = Track([(0, v(0.4, 0.2, 0.3)), (0.11, v(0.3, 0.2, 0)), (0.15, v(0.3, 0.1, 1))])
+        g.tilt = Track([(0, 1.5), (0.14, 1.5), (0.26, 1.2), (0.42, 1.5)])
+        return g
+    }()
+
     /// Over the shoulder and down, with the weight of the thing doing most of it.
     static let chop: Gesture = {
         var g = Gesture(length: 0.84, moment: 0.36)

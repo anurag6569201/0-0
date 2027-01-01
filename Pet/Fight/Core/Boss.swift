@@ -73,11 +73,11 @@ nonisolated extension Match {
     func bossShare(attacker i: Int) -> Float {
         guard let boss = rules.boss else { return 1 }
         switch boss {
-        case .monday: return i == Self.side ? 1.3 : 0.72
+        case .monday: return i == Self.side ? 1.16 : 0.8
         case .meeting: return i == Self.side ? 1.1 : 0.66
-        case .update: return i == Self.side ? 0.8 : 0.96
+        case .update: return i == Self.side ? 0.72 : 1.04
         case .tabs: return i == Self.side ? 0.84 : 1.3
-        case .inbox: return i == Self.side ? 0.76 : 1.1
+        case .inbox: return i == Self.side ? 0.7 : 1.16
         }
     }
 

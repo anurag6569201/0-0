@@ -121,6 +121,8 @@ nonisolated final class FightSounds: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let mixer = AVAudioMixerNode()
     private let room = AVAudioUnitReverb()
+    /// Takes the high notes away while time is slow, as if one were under water.
+    private let filter = AVAudioUnitEQ(numberOfBands: 1)
     /// Keeps several hard blows at once from distorting.
     private let limiter = AVAudioUnitEffect(audioComponentDescription: AudioComponentDescription(
         componentType: kAudioUnitType_Effect, componentSubType: kAudioUnitSubType_PeakLimiter, componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0
@@ -162,6 +164,17 @@ nonisolated final class FightSounds: @unchecked Sendable {
         }
     }
 
+    /// How far away everything sounds: 0 is as usual, and 1 is deep and dull.
+    func muffle(_ much: Float) {
+        queue.async { [self] in
+            guard !voices.isEmpty else { return }
+            filter.bands[0].bypass = much < 0.01
+            // By octaves, the way ears hear it.
+            filter.bands[0].frequency = 18_000 * pow(420 / 18_000, min(max(much, 0), 1))
+            room.wetDryMix = 11 + 26 * much
+        }
+    }
+
     /// Lets the audio hardware rest.
     func stop() { queue.async { [self] in engine.stop() } }
 
@@ -178,10 +191,14 @@ nonisolated final class FightSounds: @unchecked Sendable {
             engine.attach(mixer)
             engine.attach(room)
             engine.attach(limiter)
+            engine.attach(filter)
+            filter.bands[0].filterType = .lowPass
+            filter.bands[0].bypass = true
             room.loadFactoryPreset(.mediumRoom)
             room.wetDryMix = 11
             engine.connect(mixer, to: room, format: nil)
-            engine.connect(room, to: limiter, format: nil)
+            engine.connect(room, to: filter, format: nil)
+            engine.connect(filter, to: limiter, format: nil)
             engine.connect(limiter, to: engine.mainMixerNode, format: nil)
             NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
                 self?.queue.async { self?.engine.stop() }

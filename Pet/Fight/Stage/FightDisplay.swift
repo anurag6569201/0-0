@@ -158,17 +158,16 @@ struct FightHUD: View {
         .shadow(color: .black.opacity(0.6), radius: 2)
     }
 
-    /// The five apps. The brightest one comes out next.
+    /// The apps. The bright ones jump out with the next stomp.
     private func apps(_ side: FightDisplay.Side, _ isLeft: Bool) -> some View {
-        let next = side.apps.firstIndex { $0.ready >= 1 }
-        return HStack(spacing: 5) {
-            ForEach(Array((isLeft ? Array(side.apps.enumerated()) : side.apps.enumerated().reversed())), id: \.offset) { index, app in
+        HStack(spacing: 4) {
+            ForEach(Array((isLeft ? Array(side.apps.enumerated()) : side.apps.enumerated().reversed())), id: \.offset) { _, app in
                 Image(nsImage: NSImage(cgImage: AppIcons.picture(of: app.slot), size: CGSize(width: 24, height: 24)))
                     .resizable().frame(width: 24, height: 24)
                     .saturation(app.ready < 1 ? 0.15 : 1)
                     .overlay(alignment: .bottom) { Rectangle().fill(.black.opacity(0.58)).frame(height: 24 * (1 - app.ready)) }
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(.white.opacity(index == next && !side.isHolding ? 0.95 : 0.22), lineWidth: index == next && !side.isHolding ? 2 : 0.5))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(.white.opacity(app.ready >= 1 && !side.isHolding ? 0.7 : 0.2), lineWidth: app.ready >= 1 && !side.isHolding ? 1 : 0.5))
             }
         }
         .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
