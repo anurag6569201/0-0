@@ -425,7 +425,7 @@ nonisolated extension Match {
                     guard isIn, zone.time > 0.25, i != zone.by else { continue }
                     fighters[i].status.isStuck = true
                     // One good hop and they come off.
-                    if case .stepping = fighters[i].state { arena.zones[n].time = zone.lasts }
+                    if fighters[i].isOutOfLine { arena.zones[n].time = zone.lasts }
                 case .trash:
                     guard i != zone.by, zone.time > 0.25, abs(away) < 380, abs(away) > 26 else { continue }
                     var pull: Float = fighters[i].cover > 0.4 ? 110 : 250

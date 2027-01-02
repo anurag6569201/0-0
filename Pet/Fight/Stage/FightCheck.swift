@@ -18,7 +18,7 @@ nonisolated enum FightCheck {
         let everyone = Figure.all.filter(\.isInstalled).compactMap { FighterKit($0, library: library) }
         guard everyone.count == Figure.all.count else { print("FAIL only \(everyone.count) of \(Figure.all.count) characters are there"); return false }
         var parts: [(name: String, run: @Sendable () async -> [Line])] = [
-            ("reach", { await reach(everyone) }), ("motion", { await motion(everyone) }), ("look", { await look(everyone) }), ("falls", { await RoomyThread.result { falls(everyone) } }), ("flights", { await flights(everyone) }), ("floor", { await floor(everyone) }), ("stomp", { await RoomyThread.result { stomp(everyone) } }), ("edge", { await edge(everyone) }), ("joints", { await joints(everyone) }), ("solid", { await solid(everyone) }), ("sides", { await sides(everyone) }), ("balance", { await balance(everyone, games: games) }), ("ladder", { await ladder(everyone) }),
+            ("reach", { await reach(everyone) }), ("motion", { await motion(everyone) }), ("look", { await look(everyone) }), ("falls", { await RoomyThread.result { falls(everyone) } }), ("flights", { await flights(everyone) }), ("floor", { await floor(everyone) }), ("stomp", { await RoomyThread.result { stomp(everyone) } }), ("moves", { await moves(everyone) }), ("edge", { await edge(everyone) }), ("joints", { await joints(everyone) }), ("solid", { await solid(everyone) }), ("sides", { await sides(everyone) }), ("balance", { await balance(everyone, games: games) }), ("ladder", { await ladder(everyone) }),
             ("bosses", { await bosses(everyone, games: games * 2) }), ("same", { await RoomyThread.result { same(everyone) } }), ("duel", { await RoomyThread.result { duel(everyone) } }),
             ("ghost", { await RoomyThread.result { ghost(everyone) } }), ("powers", { await RoomyThread.result { powers(everyone) } }),
             ("training", { await RoomyThread.result { training(everyone) } }),
@@ -61,7 +61,7 @@ nonisolated enum FightCheck {
                 guard left[i] <= 0 else { continue }
                 left[i] = dice.count(4, 22)
                 let ahead: Buttons = i == 0 ? .right : .left, back: Buttons = i == 0 ? .left : .right
-                let all: [Buttons] = [[ahead], [ahead], [ahead, .punch], [.punch], [.kick], [ahead, .kick], [back], [back, .kick], [.down], [.down, .kick], [.down, .punch], [back, .down], [.up], [back, .punch], []]
+                let all: [Buttons] = [[ahead], [ahead], [ahead, .punch], [.punch], [.kick], [ahead, .kick], [back], [back, .kick], [.down], [.down, .kick], [.down, .punch], [back, .down], [.up], [back, .punch], [ahead, .up], [back, .up], [ahead, .down], []]
                 held[i] = all[dice.count(0, all.count - 1)]
             }
             return held
@@ -132,7 +132,7 @@ nonisolated enum FightCheck {
         let all = await withTaskGroup(of: Worst.self) { group in
             for a in everyone.indices { for seed in 0..<6 { group.addTask { await RoomyThread.result {
                 let pair = [everyone[a], everyone[(a + seed) % everyone.count]], width: Float = 615
-                var worst = Worst(), match = Match(pair, rules: Match.Rules(width: width)), hands = Hands(seed: UInt64(a * 10 + seed + 1)), before = match.fighters, last = before
+                var worst = Worst(), match = Match(pair, rules: Match.Rules(width: width)), hands = Hands(seed: UInt64(a * 10 + seed + 1)), before = match.fighters, last = before, came = ["", ""]
                 /// Where every joint is, seen from the hips.
                 func spots(_ one: Fighter) -> [simd_float3] { let hips = one.outside(one.body.place(.hips)); return Self.jointsThatJump.map { one.outside(one.body.place($0)) - hips } }
                 // The way the camera sees it, from a little more than twelve metres away and as high as the middle of the screen.
@@ -144,6 +144,7 @@ nonisolated enum FightCheck {
                     // On the way to the next desktop somebody is out of the picture, and `edge` looks at that.
                     if was != nil || match.arena.breach != nil { last = match.fighters; before = last; continue }
                     for i in 0..<2 {
+                        if !match.fighters[i].isReady { came[i] = match.fighters[i].summary }
                         let b = before[i], c = match.fighters[i], hips = c.outside(c.body.place(.hips))
                         if !hips.x.isFinite || !hips.y.isFinite || !hips.z.isFinite { worst.isSound = false }
                         let step = simd_length(hips - b.outside(b.body.place(.hips)))
@@ -161,7 +162,11 @@ nonisolated enum FightCheck {
                             for (k, (x, (y, z))) in zip(spots(last[i]), zip(spots(b), spots(c))).enumerated() {
                                 let jolt = simd_length(z - 2 * y + x)
                                 worst.jolts.append(jolt)
-                                if jolt > worst.jolt { (worst.jolt, worst.joltWhen) = (jolt, "\(Self.jointsThatJump[k]) of \(c.kit.figure.id): \(b.summary), then \(c.summary)") }
+                                if jolt > 34, CommandLine.arguments.contains("--jolt") {
+                                    let bone = Self.jointsThatJump[k], side: Side = [Bone.leftForeArm, .leftHand, .leftLeg, .leftFoot].contains(bone) ? .left : .right, anatomy = c.kit.library.anatomy
+                                    for one in [last[i], b, c] { print("JOLT \(c.kit.figure.id) \(bone) \(one.summary) came \(came[i]) held \(one.held.rawValue) crouch \(one.crouch) cover \(one.cover) hand \(one.body.place(side.hand)) elbow \(one.body.place(side.foreArm)) foot \(one.body.place(side.foot)) knee \(one.body.place(side.leg)) ball \(one.footing[side].now.ball) \(one.footing[side].summary) root \(one.root) leg \(anatomy.leg(side, one.pose)) hips \(one.body.place(.hips))\n     arm \(anatomy.arm(side, one.pose))") }
+                                }
+                                if jolt > worst.jolt { (worst.jolt, worst.joltWhen) = (jolt, "\(Self.jointsThatJump[k]) of \(c.kit.figure.id): \(b.summary), then \(c.summary)\(c.isReady ? " after \(came[i])" : "")") }
                             }
                         }
                         guard !c.isDown, !b.isDown else { continue }
@@ -220,6 +225,110 @@ nonisolated enum FightCheck {
             return await group.reduce(into: SIMD4<Int>.zero) { $0 = $0 &+ $1 }
         }.parts
         return [Line(isGood: Double(under) < 0.01 * Double(seen) && Double(still) > 0.9 * Double(loose), text: String(format: "nobody stands in what lies on the floor: %.1f%% of the time, and things lie still for %.0f%% of it", 100 * Double(under) / Double(max(seen, 1)), 100 * Double(still) / Double(max(loose, 1))))]
+    }
+
+    /// Everybody goes through every way of getting about, on both sides.
+    private static func moves(_ everyone: [FighterKit]) async -> [Line] {
+        struct Found: Sendable { var name = "", fast: Float = 0, halt: Float = 0, high: [Float] = [], air: [Float] = [], pull: [Float] = [], far: [Float] = [], aside: [Float] = [], slide: Float = 0, slideWhen = "", jolt: Float = 0, joltWhen = "", sweeps = 0, clears = 0, slips = 0, tries = 0, kicks = 0, isSame = true, gap: Float = 0 }
+        let all = await withTaskGroup(of: Found.self) { group in
+            for kit in everyone { group.addTask { await RoomyThread.result {
+                var found = Found(name: kit.figure.id), ends: [[Float]] = [[], []]
+                for i in 0..<2 {
+                    func turned(_ keys: Buttons) -> Buttons {
+                        guard i == 1 else { return keys }
+                        var keys = keys
+                        let isLeft = keys.contains(.left), isRight = keys.contains(.right)
+                        keys.subtract([.left, .right])
+                        if isLeft { keys.insert(.right) }
+                        if isRight { keys.insert(.left) }
+                        return keys
+                    }
+                    /// Plays one thing and looks at every step of it.
+                    func play(_ keys: [(Buttons, Int)], distance: Float, against blow: (Blow.ID, Int)? = nil, other: FighterKit? = nil, _ look: (Int, Match) -> Void) {
+                        var match = Match(i == 0 ? [kit, other ?? kit] : [other ?? kit, kit], rules: Match.Rules(width: 900), sway: 0)
+                        match.stage(distance: distance)
+                        for tick in 0..<keys.map(\.1).reduce(0, +) {
+                            var left = tick, now = Buttons()
+                            for key in keys { if left < key.1 { now = key.0; break }; left -= key.1 }
+                            if let blow, blow.1 == tick { match.strike(1 - i, blow.0) }
+                            var both: [Buttons] = [[], []]
+                            both[i] = turned(now)
+                            let b = match.fighters[i]
+                            match.tick(both)
+                            let c = match.fighters[i]
+                            if CommandLine.arguments.contains("--feet"), i == 0, !c.isReady || c.time < 0.1 { print("FEET \(kit.figure.id) \(c.summary) root \(Int(c.root.z)) hips \(Int(c.outside(c.body.place(Bone.hips)).y))" + Side.allCases.map { side in let f = c.footing[side], toe = c.outside(c.body.place(side.toe)); return String(format: "  %d x%.0f y%.1f z%.0f toe x%.0f z%.0f low %.1f", f.isDown ? 1 : 0, f.now.ball.x, f.now.ball.y, f.now.ball.z, toe.x, toe.z, min(c.outside(c.body.place(c.kit.rig.soles[side.rawValue * 2])).y, c.outside(c.body.place(c.kit.rig.soles[side.rawValue * 2 + 1])).y)) }.joined()) }
+                            for side in Side.allCases where c.footing[side].isDown && b.footing[side].isDown && !c.isReeling {
+                                let slide = simd_length((c.outside(c.body.place(side.toe)) - b.outside(b.body.place(side.toe))).flat) * 60
+                                if slide > found.slide { (found.slide, found.slideWhen) = (slide, "\(kit.figure.id), \(c.summary)") }
+                            }
+                            look(tick, match)
+                        }
+                        ends[i].append(match.fighters[i].root.z)
+                    }
+                    // Runs, lets go, and stands.
+                    var last: Float = 0, letGo: Float = 0
+                    play([([], 20), (.right, 3), ([], 2), (.right, 60), ([], 60)], distance: 760) { tick, match in
+                        let z = match.fighters[i].root.z
+                        if tick > 50, tick < 85 { found.fast = max(found.fast, (z - last) * 60) }
+                        if tick == 85 { letGo = z }
+                        last = z
+                    }
+                    found.halt = max(found.halt, last - letGo)
+                    // Holding the key does not run anybody over.
+                    play([([], 20), (.right, 3), ([], 2), (.right, 150)], distance: 500) { _, match in found.gap = max(found.gap, 47 - match.distance) }
+                    for way in [Buttons.up, [.up, .right], [.up, .left]] {
+                        var start: Float?, heights: [Float] = [], feet: Float = 0
+                        play([([], 20), (way, 14), ([], 76)], distance: 420) { _, match in
+                            let one = match.fighters[i], low = one.kit.rig.soles.map { one.outside(one.body.place($0)).y }.min()!
+                            start = start ?? one.root.z
+                            feet = max(feet, low)
+                            if low > 5 { heights.append(middle(of: one)) }
+                            last = one.root.z
+                        }
+                        let time = Float(heights.count - 1) / 60, rise = heights.count > 4 ? heights[heights.count / 2] - (heights[0] + heights[heights.count - 1]) / 2 : 0
+                        found.high.append(feet); found.air.append(time); found.far.append(last - (start ?? 0)); found.pull.append(time > 0 ? 8 * rise / (time * time) / 981 : 0)
+                    }
+                    for keys in [[([], 20), (.up, 4), ([], 60)], [([], 20), (.down, 4), ([], 60)], [([], 20), (.up, 4), ([], 8), (.up, 40), ([], 4)], [([], 20), (.down, 4), ([], 8), (.down, 40), ([], 4)]] as [[(Buttons, Int)]] {
+                        var most: Float = 0
+                        play(keys, distance: 260) { _, match in let x = match.fighters[i].root.x; if abs(x) > abs(most) { most = x } }
+                        found.aside.append(most)
+                    }
+                    // Over a sweep, and under a punch to the head.
+                    for other in everyone {
+                        found.tries += 1
+                        for isJumping in [false, true] {
+                            var isHit = false
+                            play([([], 20), (isJumping ? .up : [], 14), ([], 50)], distance: 125, against: (.sweep, 20), other: other) { _, match in if match.events.contains(where: { if case .hit = $0.kind { $0.who == 1 - i } else { false } }) { isHit = true } }
+                            if isJumping { found.clears += isHit ? 0 : 1 } else { found.sweeps += isHit ? 1 : 0 }
+                        }
+                        var isHit = false
+                        play([([], 20), ([.down, .left], 4), ([], 50)], distance: 125, against: (.cross, 24), other: other) { _, match in if match.events.contains(where: { if case .hit = $0.kind { $0.who == 1 - i } else { false } }) { isHit = true } }
+                        found.slips += isHit ? 0 : 1
+                    }
+                    if kit.style.moves[Command(heading: .dash, button: .kick)] == .flyingKick {
+                        play([([], 20), ([.up, .right], 14), (.kick, 3), ([], 60)], distance: 300) { _, match in if match.events.contains(where: { if case .hit = $0.kind { $0.who == i } else { false } }) { found.kicks |= 1 << i } }
+                    } else { found.kicks = 3 }
+                }
+                found.isSame = zip(ends[0], ends[1]).allSatisfy { abs($0 - $1) < 0.01 }
+                return found
+            } } }
+            return await group.reduce(into: [Found]()) { $0.append($1) }.sorted { $0.name < $1.name }
+        }
+        if CommandLine.arguments.contains("--why") { for one in all {
+            func list(_ values: [Float]) -> String { values.map { String(format: "%.2f", $0) }.joined(separator: " ") }
+            print("WHY  \(one.name) run \(one.fast) halt \(one.halt) feet \(list(one.high)) air \(list(one.air)) pull \(list(one.pull)) far \(list(one.far)) aside \(list(one.aside)) slide \(one.slide) \(one.slideWhen) sweep hits \(one.sweeps) cleared \(one.clears) slipped \(one.slips) of \(one.tries) kicks \(one.kicks) gap \(one.gap)")
+        } }
+        let slide = all.max { $0.slide < $1.slide }!, high = all.flatMap(\.high), pulls = all.flatMap(\.pull), tries = all.map(\.tries).reduce(0, +)
+        return [
+            Line(isGood: all.allSatisfy { $0.fast > 260 && $0.fast < 520 && $0.halt > 25 && $0.halt < 130 && $0.gap < 6 }, text: String(format: "everybody runs, %.0f to %.0f cm/s, and comes to a halt within %.0f cm", all.map(\.fast).min()!, all.map(\.fast).max()!, all.map(\.halt).max()!)),
+            Line(isGood: high.min()! > 8 && high.max()! < 80 && pulls.allSatisfy { $0 > 0.7 && $0 < 1.3 }, text: String(format: "jumps are as high as people jump, %.0f to %.0f cm under the drawn-up feet, with %.2f to %.2f of gravity", high.min()!, high.max()!, pulls.min()!, pulls.max()!)),
+            Line(isGood: all.allSatisfy { one in one.aside.enumerated().allSatisfy { ($0.offset % 2 == 0 ? $0.element : -$0.element) > ($0.offset % 4 < 2 ? 25 : 45) } }, text: "up steps away from the viewer and down towards them, and held it goes on"),
+            Line(isGood: all.map(\.clears).reduce(0, +) == tries && all.map(\.sweeps).reduce(0, +) > tries * 8 / 10, text: "a jump clears a sweep: \(all.map(\.clears).reduce(0, +)) of \(tries), and standing there \(all.map(\.sweeps).reduce(0, +)) are hit"),
+            Line(isGood: all.map(\.slips).reduce(0, +) >= tries * 9 / 10, text: "a slip gets under a punch to the head: \(all.map(\.slips).reduce(0, +)) of \(tries)"),
+            Line(isGood: all.allSatisfy { $0.kicks == 3 }, text: "a kick in the middle of a jump lands"),
+            Line(isGood: slide.slide < 360, text: String(format: "nobody slides while getting about: a standing foot moves %.1f cm in one step at most (%@)", slide.slide / 60, slide.slideWhen)),
+            Line(isGood: all.allSatisfy(\.isSame), text: "getting about is the same on both sides"),
+        ]
     }
 
     /// Everybody kicks everybody else through both edges, and then plays on. And how often it happens in real rounds.
@@ -335,13 +444,16 @@ nonisolated enum FightCheck {
             for a in everyone.indices { for b in everyone.indices { group.addTask { await RoomyThread.result {
                 let anatomy = everyone[a].library.anatomy
                 var match = Match([everyone[a], everyone[b]], loadouts: [loadout(a + b), loadout(a * 3 + b + 4)], rules: Match.Rules(wins: 1, width: 615)), one = Brain(.hard, seed: UInt64(a * 10 + b + 1)), two = Brain(.hard, seed: UInt64(a * 10 + b + 71))
-                var asked: Asked = []
+                var asked: Asked = [], came = ["", ""], now = ["", ""]
                 for _ in 0..<1500 {
                     match.tick([one.buttons(for: 0, in: match), two.buttons(for: 1, in: match)])
-                    for fighter in match.fighters {
+                    for (i, fighter) in match.fighters.enumerated() {
+                        let kind = String(fighter.summary.prefix { $0 != "(" && $0 != " " })
+                        if !now[i].hasPrefix(kind) { came[i] = now[i] }
+                        now[i] = fighter.summary
                         var pose = fighter.pose
                         let worst = anatomy.settle(&pose).all.max { $0.1 < $1.1 }!
-                        asked.append((worst.0, worst.1, "\(fighter.kit.figure.id): \(fighter.summary)"))
+                        asked.append((worst.0, worst.1, "\(fighter.kit.figure.id): \(fighter.summary) after \(came[i])"))
                     }
                 }
                 return asked
@@ -349,6 +461,7 @@ nonisolated enum FightCheck {
             return await group.reduce(into: Asked()) { $0 += $1 }
         }
         let over = all.filter { $0.share > 1.08 }, worst = all.max { $0.share < $1.share }!, share = 100 * Double(over.count) / Double(max(all.count, 1))
+        if CommandLine.arguments.contains("--why") { for one in over.sorted(by: { $0.share > $1.share }).prefix(14) { print(String(format: "WHY  %.2f ", one.share) + one.joint + " " + one.when) } }
         return [Line(isGood: share < 1 && worst.share < 1.6, text: String(format: "joints only go as far as joints go: one is beyond that for %.2f%% of the time, and by %.0f%% at most (%@ of %@)", share, max(worst.share - 1, 0) * 100, worst.joint, worst.when))]
     }
 

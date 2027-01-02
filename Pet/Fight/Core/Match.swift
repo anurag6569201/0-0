@@ -176,7 +176,10 @@ nonisolated struct Match: Sendable {
 
         let isFighting = phase == .fighting && arena.breach == nil
         let buttons = choose(isFighting ? buttons : [[], []])
-        for i in 0..<2 { fighters[i].listen(buttons[i], deltaTime: Self.step) }
+        for i in 0..<2 {
+            if !isFighting { fighters[i].forgetTaps() }
+            fighters[i].listen(buttons[i], deltaTime: Self.step)
+        }
         let ways = [away(from: 0), away(from: 1)], threats = [isThreatened(0), isThreatened(1)]
         for i in 0..<2 { aim(i) }
         for i in 0..<2 {
@@ -415,7 +418,7 @@ nonisolated struct Match: Sendable {
         let error = mark.place - expected, size = me.kit.rig.size
         // Anyone aims higher at someone tall and lower at someone short. A head that ducks away is another matter.
         let isLevel = blow.level == .high ? error.y > (fighters[1 - i].isDucked ? -12 : -40) * size && error.y < 62 * size : abs(error.y) < 52 * size
-        let isWithin = abs(error.x) < (blow.isRound ? 46 : 23) * size && isLevel && error.z < 15 * size && error.z > -52
+        let isWithin = abs(error.x) < (blow.isRound ? 46 : 23) * size && isLevel && error.z < 15 * size && error.z > -52 && !(blow.level == .low && fighters[1 - i].isJumping)
         // Nobody folds up an arm or a leg all the way because the other one is too near. It hits with whatever part of it gets there first.
         let near: (Float, Float) = blow.limb.isLeg ? (30, 50) : blow.isRound ? (16, 34) : (26, 42)
         var share = isWithin ? Ease.ramp(me.time, lands - 0.11, lands) * (1 - Ease.ramp(-error.z, near.0 * size, near.1 * size)) * (1 - Ease.ramp(simd_length(error), 34 * size, 56 * size)) : 0
@@ -537,7 +540,8 @@ nonisolated struct Match: Sendable {
         }
         hold(0.1, for: 0.03 + 0.035 * force)
         var effect = blow.effect
-        if isCounter, effect == .flinch { effect = .stagger }
+        // Running into it is as bad as swinging into it.
+        if isCounter || them.isRunning, effect == .flinch { effect = .stagger }
         // Nobody lands on their feet after being hit in the middle of a jump.
         if isInAir || isBuilt || them.isInAir { effect = .floor }
         // A long string of blows ends on the floor.

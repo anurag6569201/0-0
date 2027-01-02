@@ -26,7 +26,7 @@ nonisolated struct Footing: Sendable {
             var target: simd_float3?
 
             mutating func aim(at want: simd_float3, _ t: Float, deltaTime dt: Float) -> simd_float3 {
-                let last = target ?? want, next = last + (want - last).limited(to: (1 - t) * 1500 * dt)
+                let last = target ?? want, next = last + (want - last).limited(to: (1 - t) * 800 * dt)
                 target = next
                 return next
             }
@@ -39,6 +39,9 @@ nonisolated struct Footing: Sendable {
         fileprivate var leftover = simd_float3.zero
         fileprivate var leftoverYaw: Float = 0
         var isDown: Bool { isHeld }
+        #if DEBUG
+        var summary: String { step.map { "step \($0.time) of \($0.length) to \($0.target?.z ?? 0)" } ?? (isHeld ? "held" : "free \(leftover.z)") }
+        #endif
         /// 1 for a foot that was high up in the air when something else began, and 0 when it is down again. Until then the leg comes down
         /// by itself, the way its joints go.
         var falling: Float { step.map { $0.isFall ? 1 - Ease.ramp($0.time / $0.length, 0.3, 0.95) : 0 } ?? 0 }
@@ -68,10 +71,14 @@ nonisolated struct Footing: Sendable {
 
     /// How far behind the hips the ball of a foot can be. A hip does not stretch any further back than this.
     private static let trail: Float = 52
+    /// And nobody reaches further back than this, whatever a recording of longer legs says.
+    private static let most: Float = 58
+    /// The same to the front, where the knee can stretch.
+    private static let lead: Float = 74
 
     /// A foot in the air comes along with the leg it hangs on. `want` is where it is going, which is always fine.
     private static func along(_ ball: simd_float3, hips: simd_float3, want: simd_float3, size: Float) -> simd_float3 {
-        simd_float3(ball.x, ball.y, max(ball.z, min(hips.z - trail * size, want.z)))
+        simd_float3(ball.x, ball.y, min(max(ball.z, min(hips.z - trail * size, want.z), hips.z - most * size), max(hips.z + lead * size, want.z)))
     }
 
     /// Stands, and steps when it has to. `velocity` is how the body moves over the floor, and `hips` is where they are.
@@ -135,7 +142,10 @@ nonisolated struct Footing: Sendable {
     }
 
     /// Goes along with a recording. `contacts` says which feet are on the floor in it.
-    mutating func follow(_ goals: (left: Goal, right: Goal), hips: simd_float3, contacts: (left: Bool, right: Bool), size: Float, deltaTime dt: Float) {
+    ///
+    /// `isFirm` is for somebody who pushes off or leans from where they stand: the feet stay there, also when it is not where the recording has them.
+    /// With `isOneByOne` they go there one after the other.
+    mutating func follow(_ goals: (left: Goal, right: Goal), hips: simd_float3, contacts: (left: Bool, right: Bool), isFirm: Bool = false, isOneByOne: Bool = false, size: Float, deltaTime dt: Float) {
         landed = nil
         for side in Side.allCases {
             var foot = self[side]
@@ -150,7 +160,8 @@ nonisolated struct Footing: Sendable {
                 foot.leftoverYaw = Ease.wrap(foot.now.yaw - want.yaw)
             }
             // And nobody stands on a foot that is further back than the leg goes.
-            if foot.isHeld, foot.step == nil, isDown, simd_length((want.ball - foot.now.ball).flat) > 13 * size || Self.along(foot.now.ball, hips: hips, want: want.ball, size: size).z > foot.now.ball.z + 0.5 {
+            if foot.isHeld, foot.step == nil, isDown, simd_length((want.ball - foot.now.ball).flat) > (isFirm ? 60 : 13) * size && !(isOneByOne && !self[side.other].isHeld)
+                || abs(Self.along(foot.now.ball, hips: hips, want: want.ball, size: size).z - foot.now.ball.z) > 0.5 {
                 // It stands somewhere else in the recording. Nobody slides there.
                 foot.step = Foot.Step(from: foot.now, length: 0.13, height: 4.5 * size)
                 foot.isHeld = false
@@ -173,7 +184,8 @@ nonisolated struct Footing: Sendable {
             } else {
                 if foot.isHeld { letGo() }
                 let fade = exp(-dt / 0.06)
-                foot.leftover *= fade
+                // No foot is quicker than this. Only somebody who is suddenly somewhere else takes the feet along at once.
+                foot.leftover -= (foot.leftover * (1 - fade)).limited(to: simd_length(foot.leftover) > 90 * size ? .infinity : 6 * size * max(dt * 60, 0.05))
                 foot.leftoverYaw *= fade
                 foot.now = Goal(ball: Self.along(want.ball + foot.leftover, hips: hips, want: want.ball, size: size), yaw: want.yaw + foot.leftoverYaw, heel: want.heel)
                 foot.now.ball.y = max(foot.now.ball.y, 0)

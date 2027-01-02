@@ -7,6 +7,7 @@ nonisolated struct Habits: Codable, Equatable, Sendable {
     /// Something somebody can decide to do.
     enum Act: String, CaseIterable, Codable, Sendable {
         case ahead, back, duck, rest, dashIn, dashBack, aside
+        case asideNear, run, jump, jumpAhead, jumpBack, slipIn, slipBack
         case punch, punchAhead, punchBack, punchLow, kick, kickAhead, kickBack, kickLow
         case app, toss, cast, power
     }
@@ -110,7 +111,10 @@ nonisolated struct HabitWatcher: Sendable {
         }
         if me.time < 1.5 / 60 {
             if case .dashing(let way) = me.state { endWalk(); habits.note(way > 0 ? .dashIn : .dashBack, scene, far) }
-            if case .stepping = me.state { endWalk(); habits.note(.aside, scene, far) }
+            if case .stepping(let side) = me.state { endWalk(); habits.note(side > 0 ? .aside : .asideNear, scene, far) }
+            if case .running = me.state { habits.note(.run, scene, far) }
+            if case .jumping(let way, _) = me.state { endWalk(); habits.note(way > 0 ? .jumpAhead : way < 0 ? .jumpBack : .jump, scene, far) }
+            if case .slipping(let way) = me.state { endWalk(); habits.note(way > 0 ? .slipIn : .slipBack, scene, far) }
         }
         // Walking, ducking and standing still, whenever it changes.
         if me.isReady {
@@ -124,7 +128,7 @@ nonisolated struct HabitWatcher: Sendable {
             lastTimes[1 - side] = other.time
             if let seen = seenBlow, other.time > other.startup(attack.blow) * 0.92 {
                 let delay = Float(tick - seen.tick)
-                if me.blocks(attack.blow.level) { habits.noteAnswer(0, after: delay) } else if me.cover > 0.4 { habits.noteAnswer(1, after: delay) } else if case .stepping = me.state { habits.noteAnswer(2, after: delay) } else if me.isReady { habits.noteAnswer(3, after: delay) }
+                if me.blocks(attack.blow.level) { habits.noteAnswer(0, after: delay) } else if me.cover > 0.4 { habits.noteAnswer(1, after: delay) } else if me.isOutOfLine || me.isDucked { habits.noteAnswer(2, after: delay) } else if me.isReady { habits.noteAnswer(3, after: delay) }
                 seenBlow = nil
             }
         } else { lastTimes[1 - side] = -1; seenBlow = nil }
@@ -223,11 +227,19 @@ nonisolated struct GhostBrain: Sendable {
         switch act {
         case .ahead: return while_(ahead)
         case .back: return while_(back)
-        case .duck: return while_(.down)
+        // Shorter than this it would be a step to the side.
+        case .duck: return [(.down, max(while_(.down)[0].1, 10))]
         case .rest: return while_([])
         case .dashIn: return [(ahead, 3), ([], 2), (ahead, 6), ([], 3)]
         case .dashBack: return [(back, 3), ([], 2), (back, 6), ([], 3)]
-        case .aside: return [(.up, 3), ([], 15)]
+        case .aside: return [(.up, 3), ([], 17)]
+        case .asideNear: return [(.down, 3), ([], 17)]
+        case .run: return [(ahead, 3), ([], 2), (ahead, 40), ([], 4)]
+        case .jump: return [(.up, 10), ([], 28)]
+        case .jumpAhead: return [([ahead, .up], 9), ([], 28)]
+        case .jumpBack: return [([back, .up], 9), ([], 28)]
+        case .slipIn: return [([ahead, .down], 3), ([], 22)]
+        case .slipBack: return [([back, .down], 3), ([], 22)]
         case .punch: return [(.punch, 3), ([], 2)]
         case .punchAhead: return [(ahead, 2), (ahead.union(.punch), 3), ([], 2)]
         case .punchBack: return [(back, 2), (back.union(.punch), 3), ([], 2)]

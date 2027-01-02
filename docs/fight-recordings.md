@@ -23,6 +23,14 @@ The game also runs while some of these are missing. Something simpler stands in 
 | `long-step-back.dae` | Long Boxing Step Backward |
 | `long-step-left.dae` | Long Left Boxing Side Step |
 | `long-step-right.dae` | Long Right Boxing Side Step |
+| `run.dae` | Running Forward Quickly, the second of two |
+| `run-stop.dae` | Fast Stop From Full Run |
+| `jump.dae` | Jumping In Place, the one called Jump with the blue figure |
+| `jump-heavy.dae` | Jumping And Landing In Place, called Unarmed Jump |
+| `jump-ahead.dae` | Jumping Forward, called Forward Jump |
+| `jump-back.dae` | Jumping While Walking Backwards |
+| `slip-ahead.dae` | Boxing Dodge Advance |
+| `slip-back.dae` | Boxing Dodge Retreat |
 | `block-high.dae` | High Center Block |
 | `block-low.dae` | Low Center Block |
 
@@ -53,6 +61,8 @@ The game also runs while some of these are missing. Something simpler stands in 
 | `thrust-kick.dae` | Male Thrust Kick With The Rear Foot |
 | `zombie-kick.dae` | Zombie Thrust Kick With Rear Foot |
 | `stomp.dae` | Hard Floor Stomp |
+
+Walking round the other one uses the two strafe walks from the Free Test Pack, with the arms on guard.
 
 The leap through a broken edge is the jump the pet uses, `transition/jump-over.dae`.
 

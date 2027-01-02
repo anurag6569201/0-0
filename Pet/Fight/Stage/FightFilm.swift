@@ -10,6 +10,20 @@ import SceneKit
 ///
 /// The same seed makes the same fight, so a change can be judged against the film from before it.
 enum FightFilm {
+    /// What to press in which frame, for somebody on the left.
+    static let moves: [(name: String, keys: [(Buttons, Int)])] = [
+        ("run and stop", [(.right, 3), ([], 2), (.right, 50), ([], 70)]), ("back off", [(.left, 3), ([], 2), (.left, 4), ([], 20), (.left, 3), ([], 2), (.left, 4), ([], 24), (.left, 3), ([], 2), (.left, 4), ([], 40)]),
+        ("run and kick", [(.right, 3), ([], 2), (.right, 30), ([.right, .kick], 3), ([], 130)]), ("jump back", [([.up, .left], 12), ([], 60)]), ("jump back again", [([.up, .left], 12), ([], 70)]),
+        ("jump up", [(.up, 14), ([], 76)]), ("jump ahead", [([.up, .right], 12), ([], 70)]), ("jump back once more", [([.up, .left], 12), ([], 60)]),
+        ("step away", [(.up, 4), ([], 60)]), ("step near", [(.down, 4), ([], 60)]), ("walk round", [(.up, 4), ([], 8), (.up, 60), ([], 70)]), ("walk round near", [(.down, 4), ([], 8), (.down, 60), ([], 70)]),
+        ("slip in", [([.down, .right], 4), ([], 50)]), ("slip back", [([.down, .left], 4), ([], 60)]), ("jump kick", [([.up, .right], 14), (.kick, 3), ([], 130)]),
+    ]
+    static func moves(at frame: Int) -> Buttons {
+        var left = frame
+        for key in moves.flatMap(\.keys) { if left < key.1 { return left < 0 ? [] : key.0 }; left -= key.1 }
+        return []
+    }
+
     static func run(into url: URL, _ a: Figure, _ b: Figure, seconds: Double, seed: UInt64, skill: Brain.Skill, hasApps: Bool) async {
         KickSounds.isSilent = true
         let size = CGSize(width: 1470, height: 956), pixels = CGSize(width: 2940, height: 1912)
@@ -43,6 +57,11 @@ enum FightFilm {
         var time = start, log: [String] = [], seen = -1
         for frame in 0..<Int(seconds * 60) {
             time += 1.0 / 60
+            // One of them goes through every way of getting about, and the other one stands there.
+            if CommandLine.arguments.contains("--moves") {
+                if frame == 0 { for i in 0..<2 { session.setPlayer(i, .dummy([])) } }
+                session.setPlayer(0, .dummy(Self.moves(at: frame - 100)))
+            }
             if frame == 100, let at = CommandLine.arguments.firstIndex(of: "--break") { for i in 0..<2 { session.setPlayer(i, .dummy([])) }; session.change { $0.rehearse(by: CommandLine.arguments[at + 1] == "1" ? 1 : 0) } }
             let picture = renderer.snapshot(atTime: time, with: pixels, antialiasingMode: .multisampling4X), match = session.state
             if match.ticks != seen {

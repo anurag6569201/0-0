@@ -15,7 +15,7 @@ struct KeyMap: Codable, Equatable {
 
     var all: [(WritableKeyPath<KeyMap, UInt16>, Buttons, String)] {
         [
-            (\.left, .left, "Left"), (\.right, .right, "Right"), (\.up, .up, "Step aside"), (\.down, .down, "Duck"),
+            (\.left, .left, "Left"), (\.right, .right, "Right"), (\.up, .up, "Step away, jump"), (\.down, .down, "Step near, duck"),
             (\.punch, .punch, "Punch"), (\.kick, .kick, "Kick"), (\.app, .app, "App"), (\.power, .power, "Power"),
         ]
     }

@@ -32,6 +32,15 @@ nonisolated struct Fighter: Sendable {
         case dashing(Float)
         /// To one side: 1 is away from the viewer.
         case stepping(Float)
+        /// Goes on round the other one for as long as the key is held.
+        case circling(Float)
+        case running
+        /// Out of a run, with the one foot in front or the other.
+        case stopping(isMirrored: Bool)
+        /// Forwards (1), back (-1) or straight up. `far` is how much of the way in the recording that takes it.
+        case jumping(Float, far: Float)
+        /// Dips under a blow, going in (1) or back (-1).
+        case slipping(Float)
         case falling
         /// Goes down the way somebody really did. `far` is how much of the way in the recording that takes it.
         case dropping(MotionSet.Drop, far: Float, isMirrored: Bool)
@@ -186,6 +195,7 @@ nonisolated struct Fighter: Sendable {
     private(set) var pose: Pose
     private(set) var body: Body
     private(set) var bodyBefore: Body
+    private var poseBefore: Pose
     private var drawn: Pose
     private var drawnBefore: Pose
     private var blend: Blend
@@ -204,7 +214,9 @@ nonisolated struct Fighter: Sendable {
     private var pending: (command: Command, age: Float)?
     private var sinceForward: Float = 1
     private var sinceBack: Float = 1
-    private var lastAside: Float = -1
+    /// How long up or down has been held, as long as it can still become a tap.
+    private var upHeld: Float?
+    private var downHeld: (time: Float, way: Float)?
     /// Set when a dash or a sidestep has just ended, because other moves come out of those.
     private var fresh: (heading: Command.Heading, left: Float)?
 
@@ -223,7 +235,7 @@ nonisolated struct Fighter: Sendable {
         stanceTime = sway
         gait.time = stanceTime
         let plan = kit.loops[.idle]?.plan(at: gait.time) ?? kit.stance.plan(at: stanceTime), pose = plan.pose(kit.rig)
-        (self.pose, drawn, drawnBefore) = (pose, pose, pose)
+        (self.pose, poseBefore, drawn, drawnBefore) = (pose, pose, pose, pose)
         body = Body(kit.rig, pose)
         bodyBefore = body
         footing = Footing(left: Footing.Goal(ball: .zero, yaw: 0, heel: 0), right: Footing.Goal(ball: .zero, yaw: 0, heel: 0))
@@ -241,7 +253,25 @@ nonisolated struct Fighter: Sendable {
     var isBeaten: Bool { switch state { case .beaten: true; case .dropping: isLost; default: false } }
     var isDropping: Bool { if case .dropping = state { true } else { false } }
     /// Ducked low enough for a high blow to pass over.
-    var isDucked: Bool { crouch > 0.6 }
+    var isDucked: Bool {
+        if case .slipping = state { let share = time / Self.slipLength; return share > 0.18 && share < 0.82 }
+        return crouch > 0.6
+    }
+    var isRunning: Bool { if case .running = state { true } else { false } }
+    private var isSlipping: Bool { if case .slipping = state { true } else { false } }
+    /// Down in the knees for a jump, with both feet where they were.
+    private var isPushingOff: Bool {
+        guard case .jumping(let way, _) = state, let part = jump(way), let flight = part.flight else { return false }
+        return moment(ofJump: part, at: time) < flight.leaves
+    }
+    /// Off the floor by its own will. What sweeps along the floor passes underneath.
+    var isJumping: Bool {
+        guard case .jumping(let way, _) = state, let part = jump(way), let flight = part.flight else { return false }
+        let now = moment(ofJump: part, at: time)
+        return now > flight.leaves && now < flight.lands
+    }
+    /// Out of the way of what comes straight or along the floor.
+    var isOutOfLine: Bool { switch state { case .stepping, .circling: true; default: isJumping } }
     /// Both feet well above the floor, as in the middle of a jump.
     var isInAir: Bool { !isDown && rig.soles.allSatisfy { body.place($0).y * rig.size > 11 } }
     /// Nobody hits someone who is on the floor or only just back up.
@@ -331,15 +361,90 @@ nonisolated struct Fighter: Sendable {
             sinceBack = 0
         }
         if pressed.contains(.up), isReady {
-            // Back towards the middle when there is room to fear for.
-            lastAside = abs(root.x) > 12 ? (root.x > 0 ? -1 : 1) : -lastAside
-            enter(.stepping(lastAside), takes: 0.08)
+            // With a direction there is nothing to wait for.
+            if wantsForward || wantsBack { leap(wantsForward ? 1 : -1) } else { upHeld = 0 }
+        } else if pressed.contains(.up), isRunning { leap(1) }
+        if pressed.contains(.down), isReady, tool == nil || !wantsBack { downHeld = (0, wantsForward ? 1 : wantsBack ? -1 : 0) }
+        for (key, side) in [(Buttons.up, Float(1)), (.down, -1)] where pressed.contains(key) {
+            // Once more, and held, goes on the same way.
+            if case .stepping(side) = state { isCircling = true } else if isReady, fresh?.heading == .aside, lastAside == side { (upHeld, downHeld) = (nil, nil); circle(side) }
         }
+        decideTaps(deltaTime: deltaTime)
         for (button, kind) in [(Buttons.punch, Command.Button.punch), (.kick, .kick)] where pressed.contains(button) {
             pending = (Command(heading: heading, button: kind), 0)
         }
         if status.trapped > 0, !pressed.isEmpty { status.trapped = max(status.trapped - 0.11, 0) }
         handle(pressed, deltaTime: deltaTime)
+    }
+
+    /// A short press is a step to that side, and a longer one is a jump or stays down.
+    private mutating func decideTaps(deltaTime: Float) {
+        let isBusy = !held.isDisjoint(with: [.punch, .kick, .app, .power]) || !isReady || status.trapped > 0
+        if let time = upHeld {
+            if isBusy { upHeld = nil } else if !held.contains(.up) { upHeld = nil; step(1) } else if time + deltaTime > Self.tap { leap(wantsForward ? 1 : wantsBack ? -1 : 0) } else { upHeld = time + deltaTime }
+        }
+        if let (time, way) = downHeld {
+            if isBusy || time > Self.tap { downHeld = nil } else if !held.contains(.down) {
+                downHeld = nil
+                if way != 0, kit.parts[.slip(isAhead: way > 0)] != nil { enter(.slipping(way), takes: 0.1) } else { step(-1) }
+            } else { downHeld = (time + deltaTime, wantsForward ? 1 : wantsBack ? -1 : way) }
+        }
+    }
+    private static let tap: Float = 0.118
+    private var lastAside: Float = 0
+    private var isCircling = false
+    /// Nothing that was pressed before counts any more.
+    mutating func forgetTaps() { (upHeld, downHeld, isCircling) = (nil, nil, false) }
+
+    private mutating func step(_ side: Float) {
+        lastAside = side
+        isCircling = false
+        enter(.stepping(side), takes: 0.08)
+    }
+
+    private mutating func circle(_ side: Float) {
+        guard kit.loops[side > 0 ? .left : .right] != nil else { return }
+        enter(.circling(side), takes: 0.14)
+    }
+
+    private func jump(_ way: Float) -> FighterKit.Part? { kit.parts[.jump(way > 0 ? .ahead : way < 0 ? .back : .up)] }
+
+    private mutating func leap(_ way: Float) {
+        upHeld = nil
+        // Nobody jumps with something heavy in the hand, or out of what holds the feet.
+        guard let part = jump(way), part.flight != nil, !status.isStuck, (tool?.shape.mass ?? 0) < 6 else { return }
+        let isFast = isRunning
+        enter(.jumping(way, far: isFast ? 1.45 : 1), takes: 0.12)
+        if isFast { velocity *= 0.35 }
+    }
+
+    /// Where a jump is in its recording. Off the floor it takes as long as it takes.
+    private func moment(ofJump part: FighterKit.Part, at time: Float) -> Float {
+        guard let flight = part.flight else { return part.from }
+        let before = (flight.leaves - part.from) / Self.crouchRush, air = (flight.lands - flight.leaves) * airTime, time = max(time, 0)
+        if time < before { return part.from + time * Self.crouchRush }
+        if time < before + air { return flight.leaves + (time - before) / airTime }
+        return min(flight.lands + (time - before - air) * Self.landRush, part.to)
+    }
+    private static let crouchRush: Float = 1.7, landRush: Float = 1.5
+    /// Whoever is smaller jumps less high and is down again sooner.
+    private var airTime: Float { (kit.hipShare * rig.size).squareRoot() }
+
+    /// A kick in the middle of a jump: goes on in the flying kick from where that is as high and as quick.
+    private mutating func kickInAir() -> Bool {
+        guard var blow = kit.blows[.flyingKick], style.moves[Command(heading: .dash, button: .kick)] == .flyingKick,
+              case .recorded(let name, _, let lands, let to) = blow.motion, let clip = kit.library[name]?.clip else { return false }
+        let height = drawn.hips.y, speed = (drawn.hips.y - drawnBefore.hips.y) / max(lastStep, 1.0 / 240)
+        func off(_ t: Float) -> Float {
+            let high = clip.pose(at: t).hips.y * kit.hipShare, quick = (clip.pose(at: t + 0.02).hips.y - clip.pose(at: t - 0.02).hips.y) * kit.hipShare / 0.04
+            return (high - height) * (high - height) / 100 + (quick - speed) * (quick - speed) / 14400
+        }
+        let from = stride(from: Float(0.06), through: lands - 0.13, by: 0.02).min { off($0) < off($1) } ?? 0.2
+        blow.motion = .recorded(name, from: from, lands: lands, to: to)
+        blow.startup = (lands - from) * 60 * style.quickness * hurry
+        enter(.attacking(Attack(blow: blow)), takes: 0.14)
+        (fresh, pending) = (nil, nil)
+        return true
     }
 
     /// The two keys for apps and powers.
@@ -417,8 +522,12 @@ nonisolated struct Fighter: Sendable {
     }
 
     private var heading: Command.Heading {
-        if case .dashing(let way) = state, way > 0 { return .dash }
-        if case .stepping = state { return .aside }
+        switch state {
+        case .dashing(let way) where way > 0: return .dash
+        case .running, .stopping: return .dash
+        case .stepping, .circling: return .aside
+        default: break
+        }
         if let fresh { return fresh.heading }
         return wantsDown ? .down : wantsForward ? .forward : wantsBack ? .back : .still
     }
@@ -428,13 +537,17 @@ nonisolated struct Fighter: Sendable {
     /// Starts something else. The body gets there within about `time`.
     private mutating func enter(_ next: State, takes time: Float) {
         if case .dashing(let way) = state, way > 0 { fresh = (.dash, 0.1) }
-        if case .stepping = state { fresh = (.aside, 0.14) }
+        switch state {
+        case .running, .stopping: fresh = (.dash, 0.1)
+        case .stepping, .circling: fresh = (.aside, 0.14)
+        default: break
+        }
         if case .attacking(let attack) = state { keepAim(of: attack) }
         state = next
         self.time = 0
         flight = nil
         blendTime = time
-        if isStanding, let loop = kit.loops[.idle] { gait = (.idle, loop.moment(like: BodyPlan(drawn, rig: rig))) }
+        if isStanding, let loop = kit.loops[wantedGait ?? .idle] { gait = (wantedGait ?? .idle, loop.moment(like: BodyPlan(drawn, rig: rig))) }
     }
 
     /// A limb that was brought on to its mark is there, and what comes next starts from there as well.
@@ -643,12 +756,51 @@ nonisolated struct Fighter: Sendable {
             motion = recording(at: time) == nil ? simd_float3(0, 0, way * style.dash * (way > 0 ? 0.78 : 0.67) * max(1 - t * t * 0.75, 0) * dt) : recordedTravel(deltaTime: dt) * (style.dash / 345)
             wantsCover = way < 0
             if way > 0, let pending { strike(style.moves[pending.command] ?? .flyingKick); break }
-            if t >= 1 { enter(.ready, takes: 0.12) }
+            if t >= 1 {
+                // Keeps going for as long as the key is held.
+                if way > 0, wantsForward, tool == nil, kit.loops[.run] != nil, away.z > Self.brakes + 22, !status.isStuck, !status.isWading {
+                    enter(.running, takes: 0.14)
+                    velocity.z = style.dash * 0.9
+                } else { enter(.ready, takes: 0.12) }
+            }
+        case .running:
+            if let pending { strike(style.moves[Command(heading: .dash, button: pending.command.button)] ?? .flyingKick); break }
+            guard isFighting, wantsForward, !wantsDown, away.z > Self.brakes, !status.isStuck, !status.isWading else {
+                guard kit.parts[.stop] != nil else { enter(.ready, takes: 0.2); break }
+                // The foot that is in the air goes in front.
+                let isLeftBehind = body.place(.leftFoot).z < body.place(.rightFoot).z, isLeftUp = body.place(.leftFoot).y > body.place(.rightFoot).y
+                enter(.stopping(isMirrored: abs(body.place(.leftFoot).y - body.place(.rightFoot).y) > 6 ? !isLeftUp : !isLeftBehind), takes: 0.13)
+                velocity = .zero
+                break
+            }
+            wanted.z = style.dash * 1.06
+            wanted.x = min(max(-root.x * 2.2, -42), 42)
+        case .stopping:
+            motion = recordedTravel(deltaTime: dt) * (style.dash / 345)
+            if let pending, time > 0.1 { strike(style.moves[pending.command] ?? style.moves[Command(heading: .still, button: pending.command.button)] ?? .jab); break }
+            if time >= Self.stopLength { enter(.ready, takes: 0.2) }
+        case .circling(let side):
+            if let pending { strike(style.moves[pending.command] ?? .backfist); break }
+            if !isFighting || !held.contains(side > 0 ? .up : .down) || root.x * side > 58 { enter(.ready, takes: 0.16) } else { wanted.x = side * style.walk * 0.86 }
+        case .jumping(let way, _):
+            isSlowToTurn = true
+            motion = recordedTravel(deltaTime: dt)
+            guard let part = jump(way), let flight = part.flight else { enter(.ready, takes: 0.2); break }
+            let now = moment(ofJump: part, at: time)
+            if way >= 0, let pending, pending.command.button == .kick, now > flight.leaves + 0.04, now < flight.leaves + (flight.lands - flight.leaves) * 0.55, kickInAir() { break }
+            if now > flight.lands + 0.13, let pending, let blow = style.moves[pending.command] { strike(blow); break }
+            if now >= part.to - 0.001 { enter(.ready, takes: 0.2) }
+        case .slipping:
+            motion = recordedTravel(deltaTime: dt)
+            if time > Self.slipLength * 0.55, let pending, let blow = style.moves[pending.command] { strike(blow); break }
+            if time >= Self.slipLength { enter(.ready, takes: 0.18) }
         case .stepping(let side):
             let t = time / Self.asideLength
             motion = recording(at: time) == nil ? simd_float3(side * 262 * max(sin(min(t, 1) * .pi), 0) * dt, 0, 0) : recordedTravel(deltaTime: dt)
             if t > 0.55, let pending { strike(style.moves[pending.command] ?? .backfist); break }
-            if t >= 1 { enter(.ready, takes: 0.16) }
+            if t >= 1 {
+                if isCircling, held.contains(side > 0 ? .up : .down) { circle(side) } else { enter(.ready, takes: 0.16) }
+            }
         case .handling(let deed, let gesture, let hasDone):
             let share = time / handlingTime(deed)
             if !hasDone, share >= (deed == .stomp && part(for: deed) != nil ? Self.stompLands : part(for: deed)?.moment ?? gesture.moment / gesture.length) {
@@ -689,7 +841,7 @@ nonisolated struct Fighter: Sendable {
             if time * rate >= to - from { enter(.ready, takes: 0.35) } else { motion = recordedTravel(deltaTime: dt) }
         }
 
-        if case .ready = state {} else if case .guarding = state {} else { wanted = .zero }
+        if !isStanding { wanted = .zero }
         velocity += (wanted - velocity) * (1 - exp(-dt / 0.055))
         // A spring that never overshoots: it picks up speed first, as a body does when the knees give way.
         let wish: Float = wantsCrouch ? 1 : 0, pull: Float = 24, off = crouch - wish, push = crouchSpeed + pull * off, left = exp(-pull * dt)
@@ -720,6 +872,7 @@ nonisolated struct Fighter: Sendable {
         let pace = velocity.z, isAhead = gait.kind == .ahead, isBack = gait.kind == .back
         var kind = MotionSet.Gait.idle
         if crouch < 0.3 { kind = pace > (isAhead ? 24 : 52) ? .ahead : pace < (isBack ? -20 : -42) ? .back : .idle }
+        if let wantedGait { kind = wantedGait }
         if kit.loops[kind] == nil { kind = .idle }
         if kind != gait.kind, let loop = kit.loops[kind] {
             let now = kit.loops[gait.kind]?.plan(at: gait.time) ?? kit.stance.plan(at: stanceTime)
@@ -727,14 +880,24 @@ nonisolated struct Fighter: Sendable {
             blendTime = blendTime ?? 0.17
         }
         guard let loop = kit.loops[gait.kind] else { return }
-        let natural = loop.travel.z / loop.length * rig.legShare * rig.size
-        gait.time += dt * (gait.kind == .idle ? 1 - 0.25 * tired : min(max(pace / natural, 0.45), 1.9))
+        let isAcross = gait.kind == .left || gait.kind == .right
+        let natural = (isAcross ? loop.travel.x : loop.travel.z) / loop.length * rig.legShare * rig.size
+        gait.time += dt * (gait.kind == .idle ? 1 - 0.25 * tired : min(max((isAcross ? velocity.x : pace) / natural, 0.45), 1.9))
+    }
+
+    /// What the legs have to do, when it is not up to how quickly the body moves.
+    private var wantedGait: MotionSet.Gait? {
+        switch state {
+        case .running: .run
+        case .circling(let side): side > 0 ? .left : .right
+        default: nil
+        }
     }
 
     /// On guard or getting there, with nothing else to do.
     private var isStanding: Bool {
         switch state {
-        case .ready, .guarding: true
+        case .ready, .guarding, .running, .circling: true
         default: false
         }
     }
@@ -823,6 +986,15 @@ nonisolated struct Fighter: Sendable {
         case .dashing(let way):
             guard let part = kit.parts[way > 0 ? .dash : .hop] else { return nil }
             return Playing(recording: part.recording, time: part.from + (part.to - part.from) * min(max(time / Self.dashLength, 0), 1), spread: simd_float2(0.3, way > 0 ? 0.9 : 1.15))
+        case .stopping(let isMirrored):
+            guard let part = kit.parts[.stop] else { return nil }
+            return Playing(recording: isMirrored ? part.mirrored ?? part.recording : part.recording, time: part.from + (part.to - part.from) * min(max(time / Self.stopLength, 0), 1))
+        case .jumping(let way, let far):
+            guard let part = jump(way) else { return nil }
+            return Playing(recording: part.recording, time: moment(ofJump: part, at: time), spread: part.spread * simd_float2(1, far))
+        case .slipping(let way):
+            guard let part = kit.parts[.slip(isAhead: way > 0)] else { return nil }
+            return Playing(recording: part.recording, time: part.from + (part.to - part.from) * min(max(time / Self.slipLength, 0), 1), spread: part.spread)
         case .handling(let deed, _, _):
             guard let part = part(for: deed) else { return nil }
             var share = min(max(time / handlingTime(deed), 0), 1)
@@ -851,6 +1023,9 @@ nonisolated struct Fighter: Sendable {
         }
     }
     private static let asideLength: Float = 0.32
+    private static let stopLength: Float = 0.46, slipLength: Float = 0.44
+    /// How far away from the other one a run has to end.
+    private static let brakes: Float = 118
     /// When the heel of a stomp hits the floor, and when it leaves it again, as shares of the whole.
     private static let stompLands: Float = 0.43, stompLifts: Float = 0.64
     /// How much of the way the stomping foot is held on the floor. The legs in the recording are not everybody's.
@@ -907,7 +1082,7 @@ nonisolated struct Fighter: Sendable {
 
     /// Works out what the body looks like now. Call once both fighters have moved.
     mutating func settle(walls: ClosedRange<Float>, deltaTime dt: Float) {
-        bodyBefore = body
+        (bodyBefore, poseBefore) = (body, pose)
         let stepBefore = max(lastStep, 1.0 / 240)
         lastStep = dt
         if status.frozen > 0 { return }
@@ -944,6 +1119,8 @@ nonisolated struct Fighter: Sendable {
         if let now = recorded {
             target = now.recording.clip.pose(at: now.time)
             target.hips = simd_float3(0, target.hips.y * kit.hipShare, 0)
+            // Further down than in the recording, which was only for show.
+            if isSlipping { target.hips.y -= 18 * sin(min(max(time / Self.slipLength / 0.9, 0), 1) * .pi) }
             target[.hips] = simd_quatf(angle: now.turn, axis: .up) * target[.hips]
             var down = now.recording.contact(at: now.time)
             if let attack, attack.blow.limb.isLeg, time > startup(attack.blow) * 0.35, time < startup(attack.blow) + (attack.blow.active + attack.blow.recovery * 0.5) / 60 {
@@ -979,6 +1156,7 @@ nonisolated struct Fighter: Sendable {
         if let left = arms.left.follow(anatomy.arm(.left, pose), deltaTime: dt) { anatomy.set(.left, left, &pose) }
         if let right = arms.right.follow(anatomy.arm(.right, pose), deltaTime: dt) { anatomy.set(.right, right, &pose) }
         body = Body(rig, pose)
+        holdBackArms(deltaTime: dt)
         stayOnFloor(like: recorded == nil ? nil : target, deltaTime: dt)
 
         // The feet.
@@ -1002,9 +1180,27 @@ nonisolated struct Fighter: Sendable {
                 wanted.right.heel *= 1 - held
                 contacts.right = held > 0.95
             }
-            footing.follow(wanted, hips: hips, contacts: contacts, size: rig.size, deltaTime: dt)
+            let isFirm = isPushingOff || isSlipping && time < Self.slipLength * 0.5, isGoingBack: Bool = if case .jumping(let way, _) = state { way < 0 } else { false }
+            if isSlipping || isFirm && !isGoingBack {
+                // For as long as the leg reaches down there.
+                func reaches(_ side: Side) -> Bool { simd_distance(body.place(side.upLeg), inside(footing[side].now.ball)) < rig.legLength + 10 }
+                contacts = (reaches(.left), reaches(.right))
+            }
+            footing.follow(wanted, hips: hips, contacts: contacts, isFirm: isFirm, isOneByOne: isSlipping, size: rig.size, deltaTime: dt)
         }
         plant(deltaTime: dt, contacts: contacts ?? (true, true))
+    }
+
+    /// No hand is quicker than this, also when the shortest way to where it has to be leads over the shoulder.
+    private mutating func holdBackArms(deltaTime dt: Float) {
+        let before = bodyBefore.turn(.spine2).inverse, now = body.turn(.spine2).inverse, most = 20 * max(dt * 60, 0.05)
+        for side in Side.allCases {
+            let way = simd_distance(before.act(bodyBefore.place(side.hand) - bodyBefore.place(.spine2)), now.act(body.place(side.hand) - body.place(.spine2)))
+            guard way > most else { continue }
+            for bone in [side.arm, side.foreArm, side.hand] { pose[bone] = simd_slerp(poseBefore[bone], pose[bone], most / way) }
+            anatomy.settle(arm: side, &pose)
+            body = Body(rig, pose)
+        }
     }
 
     private mutating func raise(deltaTime dt: Float) {
@@ -1092,6 +1288,8 @@ nonisolated struct Fighter: Sendable {
             Adjust.moveFoot(side, by: goal.ball + simd_float3(0, rig.ballHeight(side), 0) - body.place(side.toe), &pose, &body, rig)
         }
         anatomy.helpHips(&pose)
+        // But only as far as the back goes along.
+        anatomy.settle(&pose)
         body = Body(rig, pose)
         func put() -> Float {
             var short: Float = 0
@@ -1151,7 +1349,7 @@ nonisolated struct Fighter: Sendable {
     /// What the body wants to do when nothing recorded is playing.
     private func currentPlan() -> BodyPlan {
         var plan = (isStanding ? kit.loops[gait.kind]?.plan(at: gait.time) : nil) ?? kit.stance.plan(at: stanceTime)
-        if isStanding, gait.kind != .idle, !kit.hasOwnSteps, let still = kit.loops[.idle]?.plan(at: stanceTime) {
+        if isStanding, gait.kind != .idle, gait.kind != .run, !kit.hasOwnSteps || wantedGait != nil, let still = kit.loops[.idle]?.plan(at: stanceTime) {
             // The legs walk, and the rest stays on guard.
             (plan.left, plan.right, plan.head) = (still.left, still.right, still.head)
             plan.chest = simd_mix(still.chest, plan.chest, simd_float3(repeating: 0.3))

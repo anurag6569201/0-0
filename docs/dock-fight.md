@@ -25,14 +25,19 @@ Both hands have a set of their own. Alone, both sets and any controller are your
 
 | | Left hand | Right hand | Controller |
 |---|---|---|---|
-| Move, step aside, duck | W A S D | Arrows | Stick or D-pad |
+| Move, jump, duck, step aside | W A S D | Arrows | Stick or D-pad |
 | Punch | F | J | X |
 | Kick | G | K | A |
 | App | R | U | Y |
 | Power | T | I | B |
 
 - **Guard:** hold back. It stops high and middle blows. Hold down and back against low ones.
-- **Duck** under high blows, and **step aside** from straight ones.
+- **Run:** tap forward twice and keep holding it. Letting go brakes. Punch or kick on the way comes out of the run.
+- **Jump:** hold up, or press it together with forward or back. It clears a sweep. Whoever has a flying kick can do it in the air as well, going up
+  or forward. In the air nobody can guard, and a hit there takes them down.
+- **Step aside** from straight blows: tap up to step away from the viewer, or down to step towards them. Tap and then hold it to walk round.
+- **Slip** under a blow to the head: tap down together with forward or back. Hit back out of it.
+- **Duck** under high blows: hold down.
 - **Every direction has a punch and a kick of its own,** and so do a dash and a step aside.
 - **Strings:** after some blows, pressing punch or kick in time adds the next one. A blow that misses can be punished.
 - **App:** a **stomp**. The heel hits the floor, whoever stands close loses their balance, and the apps that are ready jump out of the Dock
@@ -54,6 +59,7 @@ Bans and apps can each be turned off.
 ## How a fight works
 
 - **Real contact.** A hit counts when the hand or foot meets the other body. Its speed and place decide the reaction.
+- **Jumps are human.** They take as long as gravity says, and are as high as people jump. Nobody flies over anybody's head.
 - **Recorded movement.** Blows, steps, guards, reactions, falls and getting up come from [recordings](fight-recordings.md), fitted
   to each body. What hit somebody decides how they go down: folded up, swept off their feet, sent flying, or spun round and
   on to the face.

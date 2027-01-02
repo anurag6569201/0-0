@@ -108,7 +108,7 @@ nonisolated struct Brain: Sendable {
             (wasHurt, wasAttacking, wasGuarding) = (false, false, false)
             wait = dice.count(14, 30) + skill.pause.lowerBound / 2
             if !other.isDown, dice.happens(0.6) {
-                plan = dice.happens(0.3) ? [(back, 3), ([], 2), (back, 6), ([], 3)] : dice.happens(0.3) ? [(.up, 3), ([], 12)] : [(back, dice.count(10, 24))]
+                plan = dice.happens(0.3) ? [(back, 3), ([], 2), (back, 6), ([], 3)] : dice.happens(0.16) ? [([.up, back], 9), ([], 30)] : dice.happens(0.3) ? [(aside(), 3), ([], 15)] : [(back, dice.count(10, 24))]
                 return nextOfPlan()
             }
         }
@@ -172,13 +172,19 @@ nonisolated struct Brain: Sendable {
         judged = now.number
         guard dice.happens(skill.defence) else { return nil }
         let isRight = dice.happens(skill.judgement)
-        // Ducks under a high one, steps past a straight one, or takes it on the arms.
+        // Jumps over a sweep when there is time for that, and nobody reaches them there.
+        if isRight, blow.level == .low, left > 10, dice.happens(0.4) { plan = [(dice.happens(0.35) ? .up : [.up, back], 9), ([], 12)]; return nextOfPlan() }
+        // Ducks or slips under a high one, steps past a straight one, or takes it on the arms.
+        if isRight, blow.level == .high, left > 9, left < 20, dice.happens(0.45) { plan = [([.down, dice.happens(0.4 + 0.3 * nerve) ? ahead : back], 3), ([], 22)]; return nextOfPlan() }
         if isRight, blow.level == .high, left > 3, dice.happens(0.3) { plan = [(.down, Int(left + blow.active) + 5)]; return nextOfPlan() }
-        if isRight, !blow.isRound, blow.level != .low, left > 6, dice.happens(0.26) { plan = [(.up, 3), ([], 10)]; return nextOfPlan() }
+        if isRight, !blow.isRound, blow.level != .low, left > 9, dice.happens(0.26) { plan = [(aside(), 3), ([], 13)]; return nextOfPlan() }
         let level: Level = isRight ? blow.level : blow.level == .low ? .mid : dice.happens(0.3) ? .low : blow.level
         plan = [(guardButtons(for: level, back), max(Int(left + blow.active), 2) + 6)]
         return nextOfPlan()
     }
+
+    /// To one side or the other.
+    private mutating func aside() -> Buttons { dice.happens(0.5) ? .up : .down }
 
     private func guardButtons(for level: Level, _ back: Buttons) -> Buttons { level == .low ? [back, .down] : back }
 
@@ -191,7 +197,7 @@ nonisolated struct Brain: Sendable {
             dodged = number(of: drop.id)
             if dice.happens(skill.defence) { return dice.happens(0.5) && distance > 130 ? [(ahead(me), 3), ([], 2), (ahead(me), 7)] : [(back(me), 3), ([], 2), (back(me), 7)] }
         }
-        if me.status.isStuck, dice.happens(0.04) { return [(.up, 3), ([], 14)] }
+        if me.status.isStuck, dice.happens(0.04) { return [(aside(), 3), ([], 17)] }
         guard me.status.muted <= 0 else { return nil }
         if me.energy >= 100, dice.happens(0.035 * (0.5 + skill.judgement)) {
             if me.canForceQuit { return [(.power, 3), ([], 4)] }
@@ -246,7 +252,7 @@ nonisolated struct Brain: Sendable {
         return way == .punch ? .punch : .kick
     }
 
-    private func press(_ command: Command, _ ahead: Buttons, _ back: Buttons) -> [(Buttons, Int)] {
+    private mutating func press(_ command: Command, _ ahead: Buttons, _ back: Buttons) -> [(Buttons, Int)] {
         let button: Buttons = command.button == .punch ? .punch : .kick
         switch command.heading {
         case .still: return [(button, 3), ([], 2)]
@@ -254,7 +260,7 @@ nonisolated struct Brain: Sendable {
         case .back: return [([back, button], 3), ([], 2)]
         case .down: return [([.down, button], 3), ([], 2)]
         case .dash: return [(ahead, 3), ([], 2), (ahead, 6), ([ahead, button], 3), ([], 2)]
-        case .aside: return [(.up, 3), ([], 8), (button, 3), ([], 2)]
+        case .aside: return [(aside(), 3), ([], 11), (button, 3), ([], 2)]
         }
     }
 
@@ -339,6 +345,18 @@ nonisolated struct Brain: Sendable {
                 return nextOfPlan()
             }
             // Too far away for anything: comes closer, quickly or step by step.
+            if distance > 245, dice.happens(0.4 + 0.5 * nerve) {
+                // All the way in at a run, often with a kick at the end of it.
+                let far = Int((distance - 165) / me.style.dash * 60) + 6
+                plan = [(ahead, 3), ([], 2), (ahead, max(far, 14))] + (dice.happens(0.55) ? [([ahead, dice.happens(0.7) ? .kick : .punch], 3), ([], 2)] : [([], 8)])
+                wait = dice.count(8, 20)
+                return nextOfPlan()
+            }
+            if distance > 150, distance < 240, dice.happens(0.16 + 0.16 * nerve) {
+                // In over whatever comes along the floor.
+                plan = [([ahead, .up], 9)] + (dice.happens(0.6) ? [([], 2), (.kick, 3), ([], 20)] : [([], 24)])
+                return nextOfPlan()
+            }
             if distance > 200 {
                 plan = dice.happens(0.4 * nerve + 0.1) ? [(ahead, 3), ([], 2), (ahead, 6), ([], 4)] : [(ahead, dice.count(14, 30))]
                 wait = dice.count(4, 16)
@@ -350,7 +368,12 @@ nonisolated struct Brain: Sendable {
                 return nextOfPlan()
             }
             if distance < 100, dice.happens(0.35) { plan = [(back, 3), ([], 2), (back, 6), ([], 3)]; return nextOfPlan() }
-            if distance < 190, dice.happens(0.16) { plan = [(.up, 3), ([], 14)]; return nextOfPlan() }
+            if distance < 190, dice.happens(0.24) {
+                let side = aside()
+                // Or all the way round to that side.
+                plan = dice.happens(0.35) ? [(side, 3), ([], 6), (side, dice.count(24, 50)), ([], 4)] : [(side, 3), ([], 17)]
+                return nextOfPlan()
+            }
         }
         if distance > ideal + 16 { return ahead }
         if distance < ideal - 24 { return back }

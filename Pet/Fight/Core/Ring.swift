@@ -98,7 +98,7 @@ nonisolated extension Match {
         if !slots.isEmpty { arena.rings.append(Ring(id: arena.newID(), by: i, x: here, size: size, facing: fighters[i].facing, slots: Array(slots))) }
         // It goes through the floor into whoever stands close by. Somebody who hops aside does not feel it.
         guard distance < 175, fighters[o].canBeHit, !fighters[o].isInAir else { return }
-        if case .stepping = fighters[o].state { return }
+        if fighters[o].isOutOfLine { return }
         if fighters[o].cover > 0.4 { fighters[o].shove.z -= 160; return }
         fighters[o].recoil.hit(.legs, way: simd_float3(0, 0, -1), force: 0.7)
         fighters[o].reel(Fighter.Hurt(kind: .buckled, zone: .legs, force: 0.8), for: 0.42, push: simd_float3(0, 0, -45))

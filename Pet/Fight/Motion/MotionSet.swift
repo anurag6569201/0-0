@@ -3,7 +3,7 @@ import simd
 /// Which recordings someone fights with. Where there is none, something made up takes its place.
 nonisolated struct MotionSet: Sendable {
     /// On guard: where it stands, and how it gets about.
-    enum Gait: Int, CaseIterable, Sendable { case idle, ahead, back }
+    enum Gait: Int, CaseIterable, Sendable { case idle, ahead, back, run, left, right }
 
     /// Done once, from beginning to end.
     enum Action: Hashable, Sendable {
@@ -11,6 +11,11 @@ nonisolated struct MotionSet: Sendable {
         case aside(Side)
         /// A quick way in, and a quick way out.
         case dash, hop
+        /// Comes to a halt out of a run.
+        case stop
+        case jump(Course)
+        /// Dips the head under a blow, going in or going back.
+        case slip(isAhead: Bool)
         /// Takes a blow on the arms.
         case guarded(Weight)
         /// Takes a blow and stays up.
@@ -24,6 +29,7 @@ nonisolated struct MotionSet: Sendable {
         /// A heel into the floor.
         case stomp
     }
+    enum Course: Sendable { case up, ahead, back }
     /// Ways of going down: flat on the back, sent flying, with the feet swept away, turning and on to the face, or folding up.
     enum Drop: CaseIterable, Sendable { case back, flying, swept, face, seat }
     enum Spot: Sendable { case head, belly, ribs, legs }
@@ -69,11 +75,16 @@ nonisolated struct MotionSet: Sendable {
 
     // MARK: What everybody does unless they have a way of their own
 
-    private static let steps: [Gait: Passage] = [.idle: Passage(name: .mmaIdle), .ahead: Passage(name: .longStepAhead), .back: Passage(name: .longStepBack)]
+    private static let steps: [Gait: Passage] = [.idle: Passage(name: .mmaIdle), .ahead: Passage(name: .longStepAhead), .back: Passage(name: .longStepBack),
+        .run: Passage(name: .fightRun), .left: Passage(name: .strafeLeft), .right: Passage(name: .strafeRight)]
 
     private static let common: [Action: Passage] = [
         .aside(.left): Passage(name: .longStepLeft, from: 0.05, to: 0.62), .aside(.right): Passage(name: .longStepRight, from: 0.05, to: 0.66),
         .dash: Passage(name: .longStepAhead, from: 0.1, to: 0.92), .hop: Passage(name: .longStepBack, from: 0.1, to: 0.76),
+        .stop: Passage(name: .runStop, from: 0, to: 0.52),
+        .jump(.up): Passage(name: .jumpUp, from: 0.5, to: 1.42), .jump(.ahead): Passage(name: .jumpAhead, from: 0.56, to: 1.3, spread: simd_float2(0.3, 1.3)),
+        .jump(.back): Passage(name: .jumpBack, from: 0.1, to: 0.92, spread: simd_float2(0.3, 1.1)),
+        .slip(isAhead: true): Passage(name: .slipAhead, from: 0.04, to: 0.64, spread: simd_float2(0.8, 0.7)), .slip(isAhead: false): Passage(name: .slipBack, from: 0.02, to: 0.6),
         // The moment is when the body hits the floor.
         .drop(.back): Passage(name: .knockoutBack, from: 1.08, to: 2.5, spread: simd_float2(0.3, 1), moment: 2.14), .drop(.flying): Passage(name: .flyBack, from: 0.03, to: 1.55, moment: 0.8),
         .drop(.swept): Passage(name: .sweepFall, from: 0.74, to: 1.9, moment: 1.36), .drop(.face): Passage(name: .knockoutFront, from: 1.16, to: 3.9, moment: 2.92),
@@ -138,6 +149,7 @@ nonisolated struct MotionSet: Sendable {
         "copzombie": MotionSet(
             gaits: [.idle: Passage(name: .zombieIdle)],
             actions: [
+                .jump(.up): Passage(name: .jumpHeavy, from: 0.6, to: 1.66),
                 .drop(.back): Passage(name: .zombieFallBack, from: 0.12, to: 2.4, moment: 1.84), .drop(.face): Passage(name: .zombieFallFront, from: 0.34, to: 2.9, moment: 2.3),
                 .rise(isOnBack: true): Passage(name: .zombieGetUp, from: 0.3, to: 2.6), .hurt(.head, .light, .ahead): Passage(name: .zombieFlinch, from: 0.27), .hurt(.belly, .heavy, .ahead): Passage(name: .zombieStumble, from: 0.3),
             ],

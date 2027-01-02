@@ -39,6 +39,8 @@ nonisolated final class FighterKit: Sendable {
         var mirrored: Recording?
         /// For a way of going down.
         var fall: Fall?
+        /// For a jump: when the feet leave the floor, and when they are back.
+        var flight: (leaves: Float, lands: Float)?
     }
     /// Every blow, the way this fighter does it.
     let blows: [Blow.ID: Blow]
@@ -83,7 +85,7 @@ nonisolated final class FighterKit: Sendable {
         bellyDepth = front(at: .spine1)
         let (share, chest, belly) = (hipShare, chestDepth, bellyDepth)
         parts = Dictionary(uniqueKeysWithValues: set.actions.compactMap { action, passage in
-            library.recording(for: passage).map { recording in
+            library.recording(for: passage).flatMap { recording -> (MotionSet.Action, Part)? in
                 let to = min(passage.to ?? recording.clip.duration, recording.clip.duration)
                 // On the way down and up again more than the feet touch the floor.
                 let isLow: Bool = switch action { case .drop, .rise: true; default: false }
@@ -97,6 +99,16 @@ nonisolated final class FighterKit: Sendable {
                         return (pose.hips.y, Hull.lowest(of: Body(rig, pose), rig, chest: chest, belly: belly))
                     }
                 }
+                if case .jump = action {
+                    let rate = MotionClip.rate, frames = Int(passage.from * rate)...Int(to * rate)
+                    let isUp = frames.filter { i in
+                        let body = Body(library.rig, recording.clip.pose(at: Float(i) / rate))
+                        return library.rig.soles.allSatisfy { body.place($0).y > 2.5 }
+                    }
+                    guard let first = isUp.first, let last = isUp.last else { return nil }
+                    part.flight = ((Float(first) - 0.5) / rate, (Float(last) + 0.5) / rate)
+                }
+                if action == .stop { part.mirrored = own.mirrored(by: library.rig) }
                 return (action, part)
             }
         })
